@@ -1,0 +1,15 @@
+{
+  "player_state": true,
+  "players": true,
+  "entities": true,
+  "terrain": true,
+  "hud": true,
+  "controls": true,
+  "settings": true,
+  "movement": true,
+  "fullbright": true,
+  "render": true,
+  "render_depth": true,
+  "world_draw": true,
+  "render_through_walls": true
+}

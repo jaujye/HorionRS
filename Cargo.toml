@@ -1,0 +1,21 @@
+[package]
+name = "horion-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.0"
+publish = false
+description = "Horion-style utility modules as a Cinnabar personal mod"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned to the Cinnabar commit this mod was written against. The client you run
+# must support the same mod API revision; bump this when you update the client.
+mod-api = { git = "https://github.com/cinnabar-mc/cinnabar", rev = "ffc5a82b27a3842908215eead89f0ae2be6b287a" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
