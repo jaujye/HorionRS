@@ -2,15 +2,17 @@
 //!
 //! Everything here goes through Cinnabar's granted mod API. A module whose grant
 //! the player has not given simply does nothing; denied calls are reported on the
-//! HUD instead of trapping.
+//! HUD instead of trapping. Jetpack and Render publish cues that the HorionRS fork
+//! of the client reads; an unmodified client ignores them.
 
 mod draw;
+mod params;
 mod ui;
 
 use mod_api::bindings::{
     Guest,
     cinnabar::extension::{
-        environment, gameplay, hud, input, panel, player_state,
+        environment, events, gameplay, hud, input, panel, player_state,
         presentation::{
             self, ActorSelector, Annotation, AnnotationPosition, NametagRule, NametagStyle,
             NametagVisibility, TextSpan,
@@ -19,10 +21,11 @@ use mod_api::bindings::{
         settings,
     },
 };
+pub use params::P;
 use std::cell::RefCell;
 
-/// A toggleable module. The discriminant indexes `State::on` and the panel's controls.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A toggleable module. The discriminant indexes `State::on` and `State::keys`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Module {
     Esp,
     Tracers,
@@ -32,12 +35,15 @@ pub enum Module {
     ChunkBorders,
     FullBright,
     RainbowSky,
+    Render,
+    Outline,
     AutoSprint,
     AutoSneak,
     Bhop,
+    Jetpack,
 }
 
-pub const MODULES: [Module; 11] = [
+pub const MODULES: [Module; 14] = [
     Module::Esp,
     Module::Tracers,
     Module::ChestEsp,
@@ -46,9 +52,12 @@ pub const MODULES: [Module; 11] = [
     Module::ChunkBorders,
     Module::FullBright,
     Module::RainbowSky,
+    Module::Render,
+    Module::Outline,
     Module::AutoSprint,
     Module::AutoSneak,
     Module::Bhop,
+    Module::Jetpack,
 ];
 
 impl Module {
@@ -63,9 +72,12 @@ impl Module {
             Self::ChunkBorders => "chunkborders",
             Self::FullBright => "fullbright",
             Self::RainbowSky => "rainbowsky",
+            Self::Render => "render",
+            Self::Outline => "outline",
             Self::AutoSprint => "autosprint",
             Self::AutoSneak => "autosneak",
             Self::Bhop => "bhop",
+            Self::Jetpack => "jetpack",
         }
     }
 
@@ -79,49 +91,98 @@ impl Module {
             Self::ChunkBorders => "區塊邊界",
             Self::FullBright => "全亮",
             Self::RainbowSky => "彩虹天空",
+            Self::Render => "渲染控制",
+            Self::Outline => "方塊外框",
             Self::AutoSprint => "自動疾跑",
             Self::AutoSneak => "自動潛行",
             Self::Bhop => "連跳",
+            Self::Jetpack => "噴射背包",
         }
     }
 
     /// Panel column: 0 is Visual, 1 is Movement.
     pub const fn column(self) -> usize {
         match self {
-            Self::AutoSprint | Self::AutoSneak | Self::Bhop => 1,
+            Self::AutoSprint | Self::AutoSneak | Self::Bhop | Self::Jetpack => 1,
             _ => 0,
         }
     }
+
+    /// Key bound by default; every other module starts unbound.
+    const fn default_key(self) -> &'static str {
+        match self {
+            Self::Jetpack => "KeyF",
+            _ => "",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        MODULES.into_iter().find(|m| m.id() == id)
+    }
 }
 
-/// Keys that open and close the ClickGui.
-const PANEL_KEYS: [&str; 2] = ["Insert", "ShiftRight"];
+const DEFAULT_GUI_KEY: &str = "Insert";
 /// Seconds between refreshes of HUD text and nametag annotations.
 const TEXT_INTERVAL: f32 = 0.2;
+/// Settings are written at most this often while a slider is dragged.
+const SAVE_DELAY: f32 = 0.5;
 const RAINBOW_PASS: &str = "horionrs_rainbow";
+/// Cue names the HorionRS client fork reads.
+const JETPACK_CUE: &str = "horionrs.jetpack";
+const RENDER_CUE: &str = "horionrs.render";
 /// Recolours pixels the scene left at a depth clear value, which is where the sky shows.
+/// `param(0)` is the hue speed and `param(1)` the tint strength.
 const RAINBOW_SOURCE: &str = "fn effect(uv: vec2<f32>) -> vec3<f32> {
     let base = scene(uv);
     let z = depth(uv);
     let sky = z <= 0.0 || z >= 1.0;
-    let hue = fract(uv.x * 0.6 + uv.y * 0.4 + seconds() * 0.08);
+    let hue = fract(uv.x * 0.6 + uv.y * 0.4 + seconds() * param(0));
     let k = vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0);
     let rainbow = clamp(abs(fract(vec3<f32>(hue) + k) * 6.0 - vec3<f32>(3.0)) - vec3<f32>(1.0),
         vec3<f32>(0.0), vec3<f32>(1.0));
-    let tinted = mix(base, rainbow * (0.35 + luminance(base)), 0.65);
+    let tinted = mix(base, rainbow * (0.35 + luminance(base)), param(1));
     return select(base, tinted, sky);
 }";
 
+/// What a keybind capture assigns to.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Gui,
+    Module(Module),
+}
+
+impl Target {
+    fn control_id(self) -> String {
+        match self {
+            Self::Gui => "k.gui".to_owned(),
+            Self::Module(module) => format!("k.{}", module.id()),
+        }
+    }
+}
+
 pub struct State {
     pub on: [bool; MODULES.len()],
-    /// Retained outputs (panel, passes, overrides, nametag policy) need publishing again.
-    dirty: bool,
+    pub keys: [String; MODULES.len()],
+    pub gui_key: String,
+    pub values: [f32; params::COUNT],
+    /// The open settings page; none is the module list.
+    pub page: Option<Module>,
+    capture: Option<Target>,
+    /// The panel document needs rebuilding.
+    dirty_panel: bool,
+    /// Retained outputs (passes, overrides, nametag policy) need publishing again.
+    dirty_outputs: bool,
+    settings_dirty: bool,
+    save_timer: f32,
     /// Session and dimension the retained world output belongs to.
     scope: Option<(u64, i32)>,
     pub geometry: Option<draw::Geometry>,
     rainbow_registered: bool,
     text_timer: f32,
     hud_text: String,
+    /// Seconds since load, for animated colours.
+    pub clock: f32,
+    pub counts: Option<draw::ChunkCounts>,
     /// The first refused host call, shown on the HUD so a missing grant is visible.
     pub problem: Option<String>,
 }
@@ -132,18 +193,36 @@ impl State {
         on[Module::Hud as usize] = true;
         Self {
             on,
-            dirty: true,
+            keys: [const { String::new() }; MODULES.len()],
+            gui_key: String::new(),
+            values: params::defaults(),
+            page: None,
+            capture: None,
+            dirty_panel: true,
+            dirty_outputs: true,
+            settings_dirty: false,
+            save_timer: 0.0,
             scope: None,
             geometry: None,
             rainbow_registered: false,
             text_timer: TEXT_INTERVAL,
             hud_text: String::new(),
+            clock: 0.0,
+            counts: None,
             problem: None,
         }
     }
 
     pub fn enabled(&self, module: Module) -> bool {
         self.on[module as usize]
+    }
+
+    pub fn value(&self, p: P) -> f32 {
+        self.values[p as usize]
+    }
+
+    pub fn flag(&self, p: P) -> bool {
+        self.value(p) > 0.5
     }
 
     /// Remembers the first refused call; later ones are usually the same missing grant.
@@ -163,6 +242,22 @@ impl State {
             }
         }
     }
+
+    fn toggle(&mut self, module: Module) {
+        let slot = &mut self.on[module as usize];
+        *slot = !*slot;
+        self.problem = None;
+        self.dirty_panel = true;
+        self.dirty_outputs = true;
+        self.mark_settings();
+    }
+
+    fn mark_settings(&mut self) {
+        if !self.settings_dirty {
+            self.settings_dirty = true;
+            self.save_timer = SAVE_DELAY;
+        }
+    }
 }
 
 thread_local! {
@@ -174,6 +269,10 @@ struct HorionRs;
 impl Guest for HorionRs {
     fn init() {
         STATE.with_borrow_mut(|state| {
+            state.gui_key = DEFAULT_GUI_KEY.to_owned();
+            for module in MODULES {
+                state.keys[module as usize] = module.default_key().to_owned();
+            }
             if let Ok(stored) = settings::load() {
                 load_settings(state, &stored);
             }
@@ -198,24 +297,11 @@ impl Guest for HorionRs {
 fn frame(state: &mut State) {
     let controls = input::read_controls().ok();
     let seconds = controls.as_ref().map_or(1.0 / 60.0, |c| c.seconds);
-    let mut changed = false;
+    state.clock += seconds;
     if let Some(controls) = &controls {
-        if controls
-            .keys_pressed
-            .iter()
-            .any(|key| PANEL_KEYS.contains(&key.as_str()))
-        {
-            let result = panel::toggle();
-            state.note("panel", result);
-        }
-        for event in &controls.events {
-            if let Some(module) = MODULES.iter().find(|m| m.id() == event.id) {
-                let slot = &mut state.on[*module as usize];
-                *slot = !*slot;
-                changed = true;
-            }
-        }
+        handle_input(state, controls);
     }
+    emit_cues(state);
 
     let world = player_state::read_world().ok().flatten();
     let scope = world.as_ref().map(|w| (w.session, w.dimension));
@@ -223,28 +309,38 @@ fn frame(state: &mut State) {
         // A new session or dimension drops world drawing handles and retained world policy.
         state.scope = scope;
         state.geometry = None;
-        state.dirty = true;
+        state.dirty_outputs = true;
     }
 
-    if changed {
-        let saved = settings::save(&save_settings(state));
-        state.note("settings", saved);
-        state.problem = None;
-        state.dirty = true;
+    if state.settings_dirty {
+        state.save_timer -= seconds;
+        if state.save_timer <= 0.0 {
+            let saved = settings::save(&save_settings(state));
+            state.note("settings", saved);
+            state.settings_dirty = false;
+        }
     }
-    if state.dirty {
+    if state.dirty_panel {
         // Rebuilding the panel is the heaviest work; give it a frame of its own so it never
         // shares a fuel allowance with drawing and HUD text.
-        publish_retained(state);
-        state.dirty = false;
+        publish_panel(state);
+        state.dirty_panel = false;
         state.text_timer = TEXT_INTERVAL;
         return;
     }
+    if state.dirty_outputs {
+        publish_outputs(state);
+        state.dirty_outputs = false;
+    }
 
     let gameplay_frame = gameplay::read_frame().ok().flatten();
+    let counting_actors = state.enabled(Module::ChunkBorders)
+        && state.flag(P::CountOn)
+        && (state.flag(P::CountEntities) || state.flag(P::CountItems) || state.flag(P::CountPlayers));
     let wants_actors = state.enabled(Module::Esp)
         || state.enabled(Module::Tracers)
-        || state.enabled(Module::NameTags);
+        || state.enabled(Module::NameTags)
+        || counting_actors;
     let actors = if wants_actors && world.is_some() {
         let read = player_state::read_actors_limited(64);
         state.note("actors", read).unwrap_or_default()
@@ -268,19 +364,136 @@ fn frame(state: &mut State) {
     }
 }
 
-/// Publishes every output the host retains until replaced.
-fn publish_retained(state: &mut State) {
-    let content = panel::set_content(&ui::panel_json(&state.on));
+/// Panel key, keybind capture, module keybinds and panel control events.
+fn handle_input(state: &mut State, controls: &input::Controls) {
+    if let Some(target) = state.capture {
+        if let Some(key) = controls
+            .keys_pressed
+            .iter()
+            .find(|key| !key.starts_with("Mouse"))
+        {
+            let assigned = match key.as_str() {
+                "Escape" => None,
+                "Delete" | "Backspace" => Some(String::new()),
+                other => Some(other.to_owned()),
+            };
+            finish_capture(state, target, assigned);
+        }
+    } else if !input::read_native_editing().unwrap_or(false) {
+        if controls.keys_pressed.iter().any(|key| *key == state.gui_key) {
+            let result = panel::toggle();
+            state.note("panel", result);
+        }
+        if !controls.panel_open && controls.gameplay {
+            for module in MODULES {
+                let key = &state.keys[module as usize];
+                if !key.is_empty() && controls.keys_pressed.iter().any(|k| k == key) {
+                    state.toggle(module);
+                }
+            }
+        }
+    }
+    for event in &controls.events {
+        handle_event(state, &event.id, event.value);
+    }
+}
+
+fn handle_event(state: &mut State, id: &str, value: f32) {
+    if id == "back" {
+        state.page = None;
+        state.dirty_panel = true;
+    } else if id == "k.gui" {
+        start_capture(state, Target::Gui);
+    } else if let Some(module) = id.strip_prefix("m.").and_then(Module::from_id) {
+        state.toggle(module);
+    } else if let Some(module) = id.strip_prefix("k.").and_then(Module::from_id) {
+        start_capture(state, Target::Module(module));
+    } else if let Some(module) = id.strip_prefix("s.").and_then(Module::from_id) {
+        state.page = Some(module);
+        state.dirty_panel = true;
+    } else if let Some(param) = id.strip_prefix("p.").and_then(params::by_key) {
+        state.values[param.p as usize] = params::sanitize(param, value);
+        state.dirty_outputs = true;
+        state.mark_settings();
+    }
+}
+
+fn start_capture(state: &mut State, target: Target) {
+    if let Some(previous) = state.capture {
+        finish_capture(state, previous, None);
+    }
+    state.capture = Some(target);
+    let patch = format!(
+        "{{\"controls\":[{{\"id\":\"{}\",\"capturing\":true}}],\"capture_key\":true}}",
+        target.control_id()
+    );
+    let result = panel::update_content(&patch);
+    state.note("panel", result);
+}
+
+/// Ends a capture; `assigned` none keeps the old key and an empty key unbinds.
+fn finish_capture(state: &mut State, target: Target, assigned: Option<String>) {
+    state.capture = None;
+    if let Some(key) = assigned {
+        match target {
+            // The menu key can never be unbound, or the menu could not be opened again.
+            Target::Gui if key.is_empty() => state.gui_key = DEFAULT_GUI_KEY.to_owned(),
+            Target::Gui => state.gui_key = key,
+            Target::Module(module) => state.keys[module as usize] = key,
+        }
+        state.mark_settings();
+    }
+    let key = match target {
+        Target::Gui => &state.gui_key,
+        Target::Module(module) => &state.keys[module as usize],
+    };
+    let patch = format!(
+        "{{\"controls\":[{{\"id\":\"{}\",\"key\":\"{}\",\"capturing\":false}}],\"capture_key\":false}}",
+        target.control_id(),
+        ui::escape(key)
+    );
+    let result = panel::update_content(&patch);
+    state.note("panel", result);
+}
+
+/// Jetpack and Render state for the client fork, renewed every frame.
+fn emit_cues(state: &State) {
+    let jetpack = [
+        f32::from(u8::from(state.enabled(Module::Jetpack))),
+        state.value(P::JetSpeed),
+    ];
+    let _ = events::emit(JETPACK_CUE, &jetpack);
+    if state.enabled(Module::Render) {
+        let render = [
+            state.value(P::RenParticles),
+            state.value(P::RenEntities),
+            state.value(P::RenBlockEntities),
+            state.value(P::RenItems),
+            state.value(P::RenMarkers),
+            state.value(P::RenMarkersAlways),
+        ];
+        let _ = events::emit(RENDER_CUE, &render);
+    }
+}
+
+fn publish_panel(state: &mut State) {
+    // A rebuilt panel starts with no capture in progress.
+    state.capture = None;
+    let content = panel::set_content(&ui::panel_json(state));
     // Without the controls grant there is no panel; the modules still run from saved settings.
     let _ = content;
+}
 
+/// Publishes every output the host retains until replaced.
+fn publish_outputs(state: &mut State) {
     let fullbright = environment::set_fullbright(state.enabled(Module::FullBright));
     if state.enabled(Module::FullBright) {
         state.note("fullbright", fullbright);
     }
 
     if state.rainbow_registered {
-        let pass = render::update_pass(RAINBOW_PASS, state.enabled(Module::RainbowSky), &[]);
+        let params = [state.value(P::SkySpeed), state.value(P::SkyStrength)];
+        let pass = render::update_pass(RAINBOW_PASS, state.enabled(Module::RainbowSky), &params);
         state.note("rainbowsky", pass);
     } else if state.enabled(Module::RainbowSky) {
         state.note::<(), _>("rainbowsky", Err("render or render_depth grant missing"));
@@ -289,7 +502,7 @@ fn publish_retained(state: &mut State) {
     if state.enabled(Module::NameTags) {
         let style = presentation::set_nametag_style(Some(NametagStyle {
             opacity: 1.0,
-            scale: 1.6,
+            scale: state.value(P::TagScale),
             shadow: true,
             border_width: 1.0,
             text_color: None,
@@ -325,6 +538,7 @@ fn annotate(
     feet: Option<(f32, f32, f32)>,
     local: u64,
 ) {
+    let (show_health, show_distance) = (state.flag(P::TagHealth), state.flag(P::TagDistance));
     let mut annotations = Vec::new();
     for observed in actors {
         let actor = &observed.actor;
@@ -338,7 +552,7 @@ fn annotate(
             continue;
         }
         let mut spans = Vec::new();
-        if let Some(health) = actor.health {
+        if let Some(health) = actor.health.filter(|_| show_health) {
             let ratio = observed
                 .max_health
                 .filter(|max| *max > 0.0)
@@ -349,7 +563,7 @@ fn annotate(
                 color: rgba(1.0 - ratio, ratio, 0.15, 1.0),
             });
         }
-        if let Some(feet) = feet {
+        if let Some(feet) = feet.filter(|_| show_distance) {
             let distance = draw::distance(feet, actor.position);
             spans.push(TextSpan {
                 text: format!("{}{distance:.0}m", if spans.is_empty() { "" } else { "  " }),
@@ -373,16 +587,13 @@ fn annotate(
 
 /// Rebuilds the HUD surface when its text changed.
 fn refresh_hud(state: &mut State, feet: Option<(f32, f32, f32)>) {
-    let text = if state.enabled(Module::Hud) {
-        let fps = player_state::read_fps().ok().flatten();
-        let ping = player_state::read_ping().ok().flatten();
-        ui::hud_json(&state.on, feet, fps, ping, state.problem.as_deref())
-    } else if let Some(problem) = &state.problem {
-        // A refused call stays visible even with the HUD module off.
-        ui::problem_json(problem)
-    } else {
-        String::new()
-    };
+    let fps = (state.enabled(Module::Hud) && state.flag(P::HudFps))
+        .then(|| player_state::read_fps().ok().flatten())
+        .flatten();
+    let ping = (state.enabled(Module::Hud) && state.flag(P::HudPing))
+        .then(|| player_state::read_ping().ok().flatten())
+        .flatten();
+    let text = ui::hud_json(state, feet, fps, ping);
     if text != state.hud_text {
         if hud::set_surface(&text).is_err() {
             // No hud grant: fall back to the ungated single-line label.
@@ -399,14 +610,18 @@ fn refresh_hud(state: &mut State, feet: Option<(f32, f32, f32)>) {
 
 /// Sprint and sneak holds, and a jump on every landing while moving.
 fn movement(state: &mut State, gameplay_owns_input: bool) {
-    let sprint = state.enabled(Module::AutoSprint) || state.enabled(Module::Bhop);
+    let bhop = state.enabled(Module::Bhop);
+    let sprint = state.enabled(Module::AutoSprint) || (bhop && state.flag(P::BhopSprint));
     let sneak = state.enabled(Module::AutoSneak);
-    if !gameplay_owns_input || !(sprint || sneak) {
+    if !gameplay_owns_input || !(sprint || sneak || bhop) {
         return;
     }
-    let intents = gameplay::set_movement_intents(Some(gameplay::MovementIntents { sprint, sneak }));
-    state.note("movement", intents);
-    if !state.enabled(Module::Bhop) {
+    if sprint || sneak {
+        let intents =
+            gameplay::set_movement_intents(Some(gameplay::MovementIntents { sprint, sneak }));
+        state.note("movement", intents);
+    }
+    if !bhop {
         return;
     }
     let grounded = matches!(
@@ -423,17 +638,44 @@ fn movement(state: &mut State, gameplay_owns_input: bool) {
     }
 }
 
-fn rgba(r: f32, g: f32, b: f32, a: f32) -> Rgba {
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-/// The settings file is `{"v":1,"on":["esp",...]}`; anything else keeps the defaults.
+/// Reads `{"v":2,"on":[..],"keys":{id:key},"p":{key:value}}`, or the old `{"v":1,"on":[..]}`.
+/// Anything unreadable keeps the defaults.
 fn load_settings(state: &mut State, stored: &str) {
-    if !stored.contains("\"v\":1") {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(stored) else {
+        return;
+    };
+    if !matches!(json["v"].as_u64(), Some(1 | 2)) {
         return;
     }
-    for module in MODULES {
-        state.on[module as usize] = stored.contains(&format!("\"{}\"", module.id()));
+    if let Some(on) = json["on"].as_array() {
+        for module in MODULES {
+            state.on[module as usize] = on.iter().any(|id| id.as_str() == Some(module.id()));
+        }
+    }
+    if let Some(keys) = json["keys"].as_object() {
+        for (id, key) in keys {
+            let Some(key) = key.as_str().filter(|k| k.len() <= 32 && k.is_ascii()) else {
+                continue;
+            };
+            if id == "gui" {
+                if !key.is_empty() {
+                    state.gui_key = key.to_owned();
+                }
+            } else if let Some(module) = Module::from_id(id) {
+                state.keys[module as usize] = key.to_owned();
+            }
+        }
+    }
+    if let Some(values) = json["p"].as_object() {
+        for (key, value) in values {
+            if let (Some(param), Some(value)) = (params::by_key(key), value.as_f64()) {
+                state.values[param.p as usize] = params::sanitize(param, value as f32);
+            }
+        }
     }
 }
 
@@ -443,7 +685,50 @@ fn save_settings(state: &State) -> String {
         .filter(|m| state.enabled(**m))
         .map(|m| format!("\"{}\"", m.id()))
         .collect();
-    format!("{{\"v\":1,\"on\":[{}]}}", on.join(","))
+    let mut keys = vec![format!("\"gui\":\"{}\"", ui::escape(&state.gui_key))];
+    keys.extend(MODULES.iter().map(|m| {
+        format!("\"{}\":\"{}\"", m.id(), ui::escape(&state.keys[*m as usize]))
+    }));
+    let values: Vec<String> = params::PARAMS
+        .iter()
+        .map(|p| format!("\"{}\":{}", p.key, state.values[p.p as usize]))
+        .collect();
+    format!(
+        "{{\"v\":2,\"on\":[{}],\"keys\":{{{}}},\"p\":{{{}}}}}",
+        on.join(","),
+        keys.join(","),
+        values.join(",")
+    )
 }
 
 mod_api::bindings::export!(HorionRs with_types_in mod_api::bindings);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        let mut state = State::new();
+        state.gui_key = "KeyG".into();
+        state.keys[Module::Esp as usize] = "KeyX".into();
+        state.on[Module::Jetpack as usize] = true;
+        state.values[P::JetSpeed as usize] = 1.5;
+        let saved = save_settings(&state);
+        let mut loaded = State::new();
+        load_settings(&mut loaded, &saved);
+        assert_eq!(loaded.gui_key, "KeyG");
+        assert_eq!(loaded.keys[Module::Esp as usize], "KeyX");
+        assert!(loaded.enabled(Module::Jetpack));
+        assert!(loaded.enabled(Module::Hud));
+        assert_eq!(loaded.value(P::JetSpeed), 1.5);
+    }
+
+    #[test]
+    fn old_settings_keep_their_modules() {
+        let mut state = State::new();
+        load_settings(&mut state, r#"{"v":1,"on":["esp","bhop"]}"#);
+        assert!(state.enabled(Module::Esp) && state.enabled(Module::Bhop));
+        assert!(!state.enabled(Module::Hud));
+    }
+}

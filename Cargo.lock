@@ -46,6 +46,7 @@ name = "horion-rs"
 version = "0.1.0"
 dependencies = [
  "mod-api",
+ "serde_json",
 ]
 
 [[package]]

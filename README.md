@@ -5,38 +5,72 @@
 | 部分 | 位置 | 說明 |
 | --- | --- | --- |
 | HorionRS mod | 本 repo | WebAssembly 個人 mod，不修改客戶端，所有能力經過 Cinnabar 的授權（grant）機制 |
-| Jetpack | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/jetpack) 的 `jetpack` 分支 | mod API 做不到的移動功能，直接改客戶端的物理模擬 |
+| 客戶端 fork | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/jetpack) 的 `jetpack` 分支 | mod API 做不到的功能（Jetpack、渲染控制），直接改客戶端 |
 
 ## Mod 模組
 
-| 模組 | 說明 | 需要的授權 |
-| --- | --- | --- |
-| ESP | 玩家與生物的外框，可穿牆 | `players`、`entities`、`world_draw`、`render_through_walls` |
-| Tracers | 從視角下方連到每個實體的線 | 同上 |
-| ChestESP | 64 格內的箱子、木桶、界伏盒、終界箱外框 | `terrain`、`world_draw` |
-| NameTags | 放大玩家名牌，下方顯示血量與距離 | `hud`、`players` |
-| HUD | 座標、FPS、Ping、已啟用模組列表 | `hud`、`player_state` |
-| ChunkBorders | Java 版 F3+G 樣式的區塊邊界 | `player_state`、`world_draw` |
-| FullBright | 全亮 | `fullbright` |
-| RainbowSky | 彩虹天空（後處理） | `render`、`render_depth` |
-| AutoSprint | 自動疾跑 | `movement` |
-| AutoSneak | 自動潛行 | `movement` |
-| Bhop | 移動中落地即跳，並保持疾跑 | `movement` |
+| 模組 | 說明 | 可調參數 | 需要的授權 |
+| --- | --- | --- | --- |
+| 玩家透視 ESP | 玩家與生物的外框 | 玩家、生物、線寬、穿牆 | `players`、`entities`、`world_draw`、`render_through_walls` |
+| 追蹤線 Tracers | 從視角下方連到目標的線 | 玩家、實體、掉落物、容器、線寬 | 同上，容器另需 `terrain` |
+| 箱子透視 ChestESP | 箱子、陷阱箱、木桶、界伏盒、終界箱外框（同一色） | 範圍、線寬 | `terrain`、`world_draw` |
+| 名牌強化 NameTags | 放大玩家名牌，下方顯示血量與距離 | 縮放、血量、距離 | `hud`、`players` |
+| 資訊顯示 HUD | 座標、FPS、延遲、已啟用模組列表 | 各項開關 | `hud`、`player_state` |
+| 區塊邊界 ChunkBorders | Java 版 F3+G 樣式的區塊邊界，左下角顯示本區塊計數 | 每格格線、高度、計數項目、計數字體大小 | `player_state`、`world_draw`，計數另需 `terrain`、`entities`、`players` |
+| 全亮 FullBright | 全亮 | — | `fullbright` |
+| 彩虹天空 RainbowSky | 彩虹天空（後處理） | 速度、強度 | `render`、`render_depth` |
+| 渲染控制 Render | 關閉粒子、實體、方塊實體、掉落物的繪製；屏障/光源標記另外控制 | 各類別開關、屏障/光源、總是顯示屏障/光源 | 需要客戶端 fork |
+| 方塊外框 Outline | 準心指到的方塊外框，可用 RGB 彩虹 | 線寬、彩虹、彩虹速度、紅綠藍、穿牆 | `terrain`、`world_draw` |
+| 自動疾跑 AutoSprint | 自動疾跑 | — | `movement` |
+| 自動潛行 AutoSneak | 自動潛行 | — | `movement` |
+| 連跳 Bhop | 移動中落地即跳 | 保持疾跑 | `movement` |
+| 噴射背包 Jetpack | 沿視線方向飛行 | 速度（每 tick 0.1–2 格） | 需要客戶端 fork |
 
-ClickGui 用 `Insert` 或右 `Shift` 開關，需要 `controls` 授權。開關狀態存在 mod 的設定檔，需要 `settings` 授權。
+### ClickGui
+
+預設按 `Insert` 開關，需要 `controls` 授權。每個模組一列：左邊按鈕開關模組，中間是按鍵，右邊 `>` 進入參數頁。
+
+- **按鍵**：點按鍵欄位後按下新的鍵即綁定；`Delete` 或 `Backspace` 清除，`Esc` 取消。綁定的鍵在遊戲中（選單關閉時）開關該模組。Jetpack 預設 `F`，其他模組預設沒有按鍵。選單鍵本身也能改，清除時會回到 `Insert`。
+- **參數頁**：開關列點一下切換，滑桿列在整列上點擊或拖曳設定數值。
+
+模組開關、按鍵與參數存在 mod 的設定檔（需要 `settings` 授權），舊版設定檔的開關會保留。
 缺少授權的模組不會動作，第一個被拒絕的呼叫會以紅字顯示在 HUD 左上角。
 
-## Jetpack（客戶端 fork）
+### 區塊計數
 
-在 `jetpack` 分支的 Cinnabar 裡，遊戲中按 **F** 開關（選單、背包或聊天輸入框開著時不作用），聊天欄會顯示 `[Debug] Jetpack: on/off`。開啟時沿視線方向以每 tick 1 格（每秒 20 格）移動，看哪飛哪，地形碰撞照常生效，也不會累積摔落距離。
+區塊邊界開啟且「區塊計數」開啟時，左下角顯示玩家所在區塊的漏斗、活塞、黏性活塞、實體、掉落物、玩家數量，每一項可在參數頁分別開關。
+方塊計數在玩家腳下 128 格內搜尋，最多取最近的 1024 個；實體只算 mod 能讀到的最近 64 個。Terrain 搜尋每幀最多 4 個，因此箱子透視的所有容器合併成一個搜尋，不再用不同顏色區分終界箱。
 
-改動集中在三處：
+## 客戶端 fork
+
+mod 透過 `events.emit` 每幀送出 cue，fork 的 `app/src/horion_bridge.rs` 讀取後套用。沒有 HorionRS mod 時不會收到 cue，客戶端行為不變。
+
+| Cue | 內容 |
+| --- | --- |
+| `horionrs.jetpack` | `[開關, 速度]`，每幀送出 |
+| `horionrs.render` | `[粒子, 實體, 方塊實體, 掉落物, 屏障/光源, 總是顯示屏障/光源]`，1 顯示、0 隱藏，渲染控制開啟時才送出 |
+
+### Jetpack
+
+開啟時沿視線方向以設定的速度移動（預設每 tick 1 格，即每秒 20 格），看哪飛哪，地形碰撞照常生效，也不會累積摔落距離。開關時聊天欄顯示 `[HorionRS] 噴射背包：開啟/關閉`。
+
+mod 載入時由 mod 的按鍵（預設 F）控制，客戶端自己的 F 鍵會停用；沒有 mod 時，fork 仍可單獨用 **F** 以每 tick 1 格開關（選單、背包或聊天輸入框開著時不作用）。
 
 - `crates/sim/src/simulator/jetpack.rs`：`MovementInput.jetpack` 有值時，取代該 tick 的移動速度。騎乘時不作用。
 - `crates/gameplay/src/movement/physics.rs`：`LocalPhysicsController::set_jetpack` 保存速度，每個 tick 寫進輸入。輸入會被保留，伺服器修正位置後的重播也會帶著 Jetpack。
-- `app/src/hud_tools/debug_overlay.rs`：F 鍵開關。
+- `app/src/hud_tools/debug_overlay.rs`：沒有 mod 時的 F 鍵開關。
 
 原版 Cinnabar 的 F 是自由視角（Freelook），這個分支把它的預設鍵移除了。需要的話到 Settings → Controls 重新指定。
+
+### 渲染控制
+
+`crates/client-presentation/src/render_filter.rs` 的 `RenderFilter` 決定隱藏哪些類別。每個開關只清空該幀的輸入清單，不動貼圖或模型快取，關掉後下一幀就恢復：
+
+- 粒子：`app/src/particles/drive.rs` 在繪製清單階段全部剔除，模擬照常進行。
+- 實體：`crates/client-presentation/src/actor_publication/commit.rs` 只留下自己的身體；第一人稱的手不受影響。
+- 方塊實體：`app/src/block_entities/system.rs` 清空提交（箱子、告示牌、旗幟等，也包含三叉戟與終界龍死亡光束）。
+- 掉落物：`crates/client-presentation/src/dropped_items.rs` 只清掉漂浮的物品實體；掉落中的方塊、TNT 與拴繩保留。
+- 屏障/光源：`app/src/terrain_markers.rs` 可隱藏標記，或不論手持什麼都顯示。原版只在創造模式手持該方塊時顯示。
 
 伺服器若驗證移動（多數有反作弊的伺服器都會），會把你拉回原位或直接踢出。只適合自己的伺服器或沒有反作弊的環境。
 

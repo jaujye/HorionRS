@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Pinned to the Cinnabar commit this mod was written against. The client you run
 # must support the same mod API revision; bump this when you update the client.
+serde_json = { version = "1", default-features = false, features = ["std"] }
 mod-api = { git = "https://github.com/cinnabar-mc/cinnabar", rev = "ffc5a82b27a3842908215eead89f0ae2be6b287a" }
 
 [profile.release]

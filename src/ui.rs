@@ -1,207 +1,444 @@
 //! JSON-UI documents for the HUD layer and the ClickGui panel.
 //!
 //! Both are rebuilt as whole documents when their content changes; they are a few
-//! kilobytes, far below the surface limits.
+//! kilobytes, far below the surface limits. The panel has two kinds of page: the
+//! module list (toggle, keybind and settings buttons per module) and one settings
+//! page per module. Keybind captions, toggle states and slider values are host
+//! bindings (`#row_<index>_value`), so dragging a slider needs no rebuild.
 
-use crate::{MODULES, Module};
+use crate::{MODULES, Module, P, State, params};
 
 const NAMESPACE: &str = "horionrs";
 const ROW: u32 = 18;
-const BUTTON: (u32, u32) = (120, 16);
+const BUTTON_H: u32 = 16;
+const MODULE_W: u32 = 96;
+const KEY_W: u32 = 38;
+const GEAR_W: u32 = 16;
+const GAP: u32 = 2;
+const COLUMN_W: u32 = MODULE_W + GAP + KEY_W + GAP + GEAR_W;
 const COLUMNS: [&str; 2] = ["視覺", "移動"];
+const SETTINGS_W: u32 = 240;
+
+/// Colours are preformatted: formatting floats is the costliest part of a panel build.
+const ACCENT: &str = "0.3,0.8,1";
+const WHITE: &str = "1,1,1";
+const DIM: &str = "0.75,0.75,0.8";
+const KEY_TEXT: &str = "0.85,0.85,0.6";
+const ON: &str = "0.15,0.55,0.85,1";
+const OFF: &str = "0.16,0.16,0.2,1";
+const KEY_FILL: &str = "0.1,0.1,0.13,1";
 
 /// Escapes text for a JSON string literal.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() => out.push(' '),
-            c => out.push(c),
-        }
+/// Scans bytes and copies untouched runs whole: the panel document is tens of kilobytes and
+/// a frame has a fuel budget. Multi-byte UTF-8 never contains ASCII bytes, so runs split only
+/// at ASCII boundaries.
+pub fn escape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut run = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        let replacement = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0..=0x1f | 0x7f => " ",
+            _ => continue,
+        };
+        out.push_str(&text[run..i]);
+        out.push_str(replacement);
+        run = i + 1;
     }
+    out.push_str(&text[run..]);
     out
 }
 
-/// Wraps a document as the surface record the host expects: the document travels as a string.
+/// Wraps a document as the surface record the host expects. The document travels as a JSON
+/// string, so every fragment is written already escaped (`\\"`): scanning tens of kilobytes
+/// to escape them would cost more fuel than one frame allows.
 fn surface(root: &str, document: &str) -> String {
     format!(
         "{{\"screen\":\"{NAMESPACE}.{root}\",\"document\":\"{}\",\"bindings\":{{}}}}",
-        escape(document)
+        document
     )
 }
 
-fn label(name: &str, text: &str, color: [f32; 3], anchor: &str, offset: (i32, i32)) -> String {
+fn label(
+    name: &str,
+    text: &str,
+    color: &str,
+    anchor: &str,
+    offset: (i32, i32),
+    scale: f32,
+) -> String {
+    // Most labels use the default scale; skip formatting a float for them.
+    let scale = if scale == 1.0 {
+        String::new()
+    } else {
+        format!("\\\"font_scale_factor\\\":{scale},")
+    };
     format!(
-        "{{\"{name}\":{{\"type\":\"label\",\"text\":\"{}\",\"color\":[{},{},{}],\"shadow\":true,\
-         \"anchor_from\":\"{anchor}\",\"anchor_to\":\"{anchor}\",\"offset\":[{},{}]}}}}",
-        escape(text),
-        color[0],
-        color[1],
-        color[2],
+        "{{\\\"{name}\\\":{{\\\"type\\\":\\\"label\\\",\\\"text\\\":\\\"{}\\\",\\\"color\\\":[{color}],\\\"shadow\\\":true,\
+         {scale}\\\"anchor_from\\\":\\\"{anchor}\\\",\\\"anchor_to\\\":\\\"{anchor}\\\",\
+         \\\"offset\\\":[{},{}]}}}}",
+        escape(&escape(text)),
         offset.0,
         offset.1
     )
 }
 
-/// Watermark, position and timings on the left; the enabled modules on the right.
+/// Watermark, position and timings at the top left, enabled modules at the top right and the
+/// chunk counter at the bottom left. The refused-call line shows even with the HUD module off.
 pub fn hud_json(
-    on: &[bool; MODULES.len()],
+    state: &State,
     feet: Option<(f32, f32, f32)>,
     fps: Option<f32>,
     ping: Option<u32>,
-    problem: Option<&str>,
 ) -> String {
-    let mut controls = vec![label(
-        "watermark",
-        "HorionRS",
-        [0.3, 0.8, 1.0],
-        "top_left",
-        (2, 2),
-    )];
+    let hud = state.enabled(Module::Hud);
+    let mut controls = Vec::new();
     let mut left = Vec::new();
-    if let Some((x, y, z)) = feet {
-        left.push(format!("座標: {x:.1} {y:.1} {z:.1}"));
-    }
-    let mut timings = String::new();
-    if let Some(fps) = fps {
-        timings.push_str(&format!("FPS: {fps:.0}"));
-    }
-    if let Some(ping) = ping {
-        if !timings.is_empty() {
-            timings.push_str("  ");
+    if hud {
+        controls.push(label("watermark", "HorionRS", ACCENT, "top_left", (2, 2), 1.0));
+        if let Some((x, y, z)) = feet.filter(|_| state.flag(P::HudCoords)) {
+            left.push(format!("座標: {x:.1} {y:.1} {z:.1}"));
         }
-        timings.push_str(&format!("延遲: {ping}ms"));
+        let mut timings = Vec::new();
+        if let Some(fps) = fps {
+            timings.push(format!("FPS: {fps:.0}"));
+        }
+        if let Some(ping) = ping {
+            timings.push(format!("延遲: {ping}ms"));
+        }
+        if !timings.is_empty() {
+            left.push(timings.join("  "));
+        }
     }
-    if !timings.is_empty() {
-        left.push(timings);
-    }
+    let top = if hud { 14 } else { 2 };
     for (row, text) in left.iter().enumerate() {
         controls.push(label(
             &format!("left{row}"),
             text,
-            [1.0, 1.0, 1.0],
+            WHITE,
             "top_left",
-            (2, 14 + row as i32 * 10),
+            (2, top + row as i32 * 10),
+            1.0,
         ));
     }
-    if let Some(problem) = problem {
+    if let Some(problem) = &state.problem {
         controls.push(label(
             "problem",
             problem,
-            [1.0, 0.35, 0.35],
+            "1,0.35,0.35",
             "top_left",
-            (2, 14 + left.len() as i32 * 10),
+            (2, top + left.len() as i32 * 10),
+            1.0,
         ));
     }
-    let mut enabled: Vec<Module> = MODULES
-        .into_iter()
-        .filter(|m| on[*m as usize] && *m != Module::Hud)
-        .collect();
-    enabled.sort_by_key(|m| std::cmp::Reverse(m.label().chars().count()));
-    for (row, module) in enabled.iter().enumerate() {
-        controls.push(label(
-            &format!("module{row}"),
-            module.label(),
-            [0.3, 0.8, 1.0],
-            "top_right",
-            (-2, 2 + row as i32 * 10),
-        ));
+    if hud && state.flag(P::HudModules) {
+        let mut enabled: Vec<Module> = MODULES
+            .into_iter()
+            .filter(|m| state.enabled(*m) && *m != Module::Hud)
+            .collect();
+        enabled.sort_by_key(|m| std::cmp::Reverse(m.label().chars().count()));
+        for (row, module) in enabled.iter().enumerate() {
+            controls.push(label(
+                &format!("module{row}"),
+                module.label(),
+                ACCENT,
+                "top_right",
+                (-2, 2 + row as i32 * 10),
+                1.0,
+            ));
+        }
     }
-    hud_surface(&controls)
-}
-
-/// Only the refused-call line, for when the HUD module is off.
-pub fn problem_json(problem: &str) -> String {
-    hud_surface(&[label(
-        "problem",
-        problem,
-        [1.0, 0.35, 0.35],
-        "top_left",
-        (2, 2),
-    )])
-}
-
-fn hud_surface(controls: &[String]) -> String {
+    counter(state, &mut controls);
+    if controls.is_empty() {
+        return String::new();
+    }
     let document = format!(
-        "{{\"namespace\":\"{NAMESPACE}\",\"hud\":{{\"type\":\"panel\",\"size\":[\"100%\",\"100%\"],\
-         \"controls\":[{}]}}}}",
+        "{{\\\"namespace\\\":\\\"{NAMESPACE}\\\",\\\"hud\\\":{{\\\"type\\\":\\\"panel\\\",\\\"size\\\":[\\\"100%\\\",\\\"100%\\\"],\
+         \\\"controls\\\":[{}]}}}}",
         controls.join(",")
     );
     surface("hud", &document)
 }
 
-fn rounded(name: &str, color: [f32; 4], radius: u32) -> String {
+/// The block and entity counts of the player's chunk, bottom up from the bottom left corner.
+fn counter(state: &State, controls: &mut Vec<String>) {
+    if !(state.enabled(Module::ChunkBorders) && state.flag(P::CountOn)) {
+        return;
+    }
+    let Some(counts) = &state.counts else {
+        return;
+    };
+    let mut lines = vec![(
+        format!("區塊 {}, {}", counts.chunk.0, counts.chunk.1),
+        ACCENT,
+    )];
+    let white = WHITE;
+    for (p, name, count) in [
+        (P::CountHoppers, "漏斗", counts.hoppers),
+        (P::CountPistons, "活塞", counts.pistons),
+        (P::CountSticky, "黏性活塞", counts.sticky),
+        (P::CountEntities, "實體", counts.entities),
+        (P::CountItems, "掉落物", counts.items),
+        (P::CountPlayers, "玩家", counts.players),
+    ] {
+        if state.flag(p) {
+            lines.push((format!("{name}: {count}"), white));
+        }
+    }
+    let scale = state.value(P::CountScale);
+    let line = (10.0 * scale).ceil() as i32;
+    let rows = lines.len() as i32;
+    for (row, (text, color)) in lines.iter().enumerate() {
+        controls.push(label(
+            &format!("count{row}"),
+            text,
+            *color,
+            "bottom_left",
+            (2, -2 - (rows - 1 - row as i32) * line),
+            scale,
+        ));
+    }
+}
+
+fn rounded(name: &str, color: &str, radius: u32, visible_binding: Option<&str>) -> String {
+    let bindings = visible_binding.map_or_else(String::new, |binding| {
+        format!(
+            ",\\\"bindings\\\":[{{\\\"binding_type\\\":\\\"global\\\",\\\"binding_name\\\":\\\"{binding}\\\",\
+             \\\"binding_name_override\\\":\\\"#visible\\\"}}]"
+        )
+    });
     format!(
-        "{{\"{name}\":{{\"type\":\"custom\",\"renderer\":\"cinnabar_rounded_rectangle\",\
-         \"size\":[\"100%\",\"100%\"],\"color\":[{},{},{},{}],\"radius\":{radius}}}}}",
-        color[0], color[1], color[2], color[3]
+        "{{\\\"{name}\\\":{{\\\"type\\\":\\\"custom\\\",\\\"renderer\\\":\\\"cinnabar_rounded_rectangle\\\",\
+         \\\"size\\\":[\\\"100%\\\",\\\"100%\\\"],\\\"color\\\":[{color}],\\\"radius\\\":{radius}{bindings}}}}}"
     )
 }
 
-/// The ClickGui: one button control per module, in `MODULES` order, in two columns.
-pub fn panel_json(on: &[bool; MODULES.len()]) -> String {
-    let mut rows = [0_u32; COLUMNS.len()];
-    let mut window = vec![
-        rounded("background", [0.05, 0.05, 0.07, 0.88], 4),
-        label("title", "HorionRS", [0.3, 0.8, 1.0], "top_middle", (0, 6)),
-    ];
-    for (column, title) in COLUMNS.iter().enumerate() {
-        window.push(label(
-            &format!("column{column}"),
-            title,
-            [0.75, 0.75, 0.8],
-            "top_left",
-            (column_x(column), 22),
+/// A one-line label inside a button. Text starting with `#` is a host binding.
+fn caption(name: &str, text: &str, width: u32, x: i32, align: &str, color: &str) -> String {
+    let bindings = if text.starts_with('#') {
+        format!(",\\\"bindings\\\":[{{\\\"binding_type\\\":\\\"global\\\",\\\"binding_name\\\":\\\"{text}\\\"}}]")
+    } else {
+        String::new()
+    };
+    format!(
+        "{{\\\"{name}\\\":{{\\\"type\\\":\\\"label\\\",\\\"size\\\":[{width},10],\\\"offset\\\":[{x},4],\
+         \\\"text\\\":\\\"{}\\\",\\\"color\\\":[{color},1],\\\"text_alignment\\\":\\\"{align}\\\",\
+         \\\"anchor_from\\\":\\\"top_left\\\",\\\"anchor_to\\\":\\\"top_left\\\"{bindings}}}}}",
+        escape(&escape(text))
+    )
+}
+
+/// A button routed to the declared control at `index`; sliders read the press position too.
+fn button(index: usize, x: i32, y: i32, width: u32, inner: &[String]) -> String {
+    format!(
+        "{{\\\"control{index}\\\":{{\\\"type\\\":\\\"button\\\",\\\"size\\\":[{width},{BUTTON_H}],\
+         \\\"offset\\\":[{x},{y}],\\\"anchor_from\\\":\\\"top_left\\\",\\\"anchor_to\\\":\\\"top_left\\\",\
+         \\\"button_mappings\\\":[{{\\\"from_button_id\\\":\\\"button.menu_select\\\",\
+         \\\"to_button_id\\\":\\\"mod.control:{index}\\\",\\\"mapping_type\\\":\\\"pressed\\\"}}],\
+         \\\"controls\\\":[{}]}}}}",
+        inner.join(",")
+    )
+}
+
+/// Declared controls and the window's children, built together so indices line up.
+struct Builder {
+    controls: Vec<String>,
+    window: Vec<String>,
+}
+
+impl Builder {
+    fn declare(&mut self, control: String) -> usize {
+        self.controls.push(control);
+        self.controls.len() - 1
+    }
+
+    fn plain_button(&mut self, id: &str, text: &str, x: i32, y: i32, width: u32, fill: &str) {
+        let index = self.declare(format!(
+            "{{\"kind\":\"button\",\"id\":\"{id}\",\"label\":\"{}\"}}",
+            escape(text)
+        ));
+        self.window.push(button(
+            index,
+            x,
+            y,
+            width,
+            &[
+                rounded("fill", fill, 2, None),
+                caption("text", text, width, 0, "center", WHITE),
+            ],
         ));
     }
-    let mut controls = Vec::new();
-    for (index, module) in MODULES.into_iter().enumerate() {
-        let column = module.column();
-        let y = 34 + rows[column] * ROW;
-        rows[column] += 1;
-        let fill = if on[index] {
-            [0.15, 0.55, 0.85, 1.0]
-        } else {
-            [0.16, 0.16, 0.2, 1.0]
-        };
-        window.push(format!(
-            "{{\"module{index}\":{{\"type\":\"button\",\"size\":[{w},{h}],\"offset\":[{x},{y}],\
-             \"anchor_from\":\"top_left\",\"anchor_to\":\"top_left\",\"button_mappings\":[{{\
-             \"from_button_id\":\"button.menu_select\",\"to_button_id\":\"mod.control:{index}\",\
-             \"mapping_type\":\"pressed\"}}],\"controls\":[{fill},{{\"text\":{{\"type\":\"label\",\
-             \"size\":[{w},10],\"offset\":[0,4],\"text\":\"{text}\",\"color\":[1,1,1,1],\
-             \"text_alignment\":\"center\",\"anchor_from\":\"top_left\",\"anchor_to\":\"top_left\"\
-             }}}}]}}}}",
-            w = BUTTON.0,
-            h = BUTTON.1,
-            x = column_x(column),
-            fill = rounded("fill", fill, 2),
-            text = module.label(),
+
+    fn keybind(&mut self, id: &str, key: &str, x: i32, y: i32) {
+        let index = self.declare(format!(
+            "{{\"kind\":\"keybind\",\"id\":\"{id}\",\"label\":\"按鍵\",\"key\":\"{}\",\
+             \"capturing\":false}}",
+            escape(key)
         ));
-        controls.push(format!(
-            "{{\"kind\":\"button\",\"id\":\"{}\",\"label\":\"{}\"}}",
-            module.id(),
-            module.label()
+        self.window.push(button(
+            index,
+            x,
+            y,
+            KEY_W,
+            &[
+                rounded("fill", KEY_FILL, 2, None),
+                caption(
+                    "text",
+                    &format!("#row_{index}_value"),
+                    KEY_W,
+                    0,
+                    "center",
+                    KEY_TEXT,
+                ),
+            ],
         ));
     }
-    let height = 34 + rows.into_iter().max().unwrap_or(0) * ROW + 8;
-    let width = column_x(COLUMNS.len()) as u32;
+}
+
+/// The ClickGui: the module list, or the settings page of `state.page`.
+pub fn panel_json(state: &State) -> String {
+    let mut builder = Builder {
+        controls: Vec::new(),
+        window: vec![rounded("background", "0.05,0.05,0.07,0.9", 4, None)],
+    };
+    let (width, height) = match state.page {
+        None => module_list(state, &mut builder),
+        Some(module) => settings_page(state, module, &mut builder),
+    };
     let document = format!(
-        "{{\"namespace\":\"{NAMESPACE}\",\"gui\":{{\"type\":\"panel\",\"size\":[\"100%\",\"100%\"],\
-         \"controls\":[{{\"window\":{{\"type\":\"panel\",\"size\":[{width},{height}],\
-         \"controls\":[{}]}}}}]}}}}",
-        window.join(",")
+        "{{\\\"namespace\\\":\\\"{NAMESPACE}\\\",\\\"gui\\\":{{\\\"type\\\":\\\"panel\\\",\\\"size\\\":[\\\"100%\\\",\\\"100%\\\"],\
+         \\\"controls\\\":[{{\\\"window\\\":{{\\\"type\\\":\\\"panel\\\",\\\"size\\\":[{width},{height}],\
+         \\\"controls\\\":[{}]}}}}]}}}}",
+        builder.window.join(",")
     );
     format!(
         "{{\"surface\":{},\"controls\":[{}],\"show_gameplay_hud\":true}}",
         surface("gui", &document),
-        controls.join(",")
+        builder.controls.join(",")
     )
+}
+
+fn module_list(state: &State, b: &mut Builder) -> (u32, u32) {
+    b.window.push(label("title", "HorionRS", ACCENT, "top_middle", (0, 6), 1.0));
+    for (column, title) in COLUMNS.iter().enumerate() {
+        b.window.push(label(
+            &format!("column{column}"),
+            title,
+            DIM,
+            "top_left",
+            (column_x(column), 22),
+            1.0,
+        ));
+    }
+    let mut rows = [0_u32; COLUMNS.len()];
+    for module in MODULES {
+        let column = module.column();
+        let x = column_x(column);
+        let y = 34 + (rows[column] * ROW) as i32;
+        rows[column] += 1;
+        let fill = if state.enabled(module) { ON } else { OFF };
+        b.plain_button(&format!("m.{}", module.id()), module.label(), x, y, MODULE_W, fill);
+        b.keybind(
+            &format!("k.{}", module.id()),
+            &state.keys[module as usize],
+            x + (MODULE_W + GAP) as i32,
+            y,
+        );
+        if params::of(module).next().is_some() {
+            b.plain_button(
+                &format!("s.{}", module.id()),
+                ">",
+                x + (MODULE_W + GAP + KEY_W + GAP) as i32,
+                y,
+                GEAR_W,
+                KEY_FILL,
+            );
+        }
+    }
+    // The menu key sits under the movement modules.
+    let x = column_x(1);
+    let y = 34 + (rows[1] * ROW) as i32 + 6;
+    b.window.push(format!(
+        "{{\\\"guikey\\\":{{\\\"type\\\":\\\"label\\\",\\\"size\\\":[{MODULE_W},10],\\\"offset\\\":[{x},{}],\
+         \\\"text\\\":\\\"選單按鍵\\\",\\\"color\\\":[0.75,0.75,0.8],\\\"text_alignment\\\":\\\"right\\\",\
+         \\\"anchor_from\\\":\\\"top_left\\\",\\\"anchor_to\\\":\\\"top_left\\\"}}}}",
+        y + 4
+    ));
+    b.keybind("k.gui", &state.gui_key, x + (MODULE_W + GAP) as i32, y);
+    rows[1] += 1;
+    b.window.push(label(
+        "hint",
+        "按鍵: 點擊後按新鍵, Del 清除, Esc 取消",
+        "0.55,0.55,0.6",
+        "bottom_middle",
+        (0, -4),
+        1.0,
+    ));
+    let height = 34 + rows.into_iter().max().unwrap_or(0) * ROW + 6 + 18;
+    (column_x(COLUMNS.len()) as u32, height)
+}
+
+fn settings_page(state: &State, module: Module, b: &mut Builder) -> (u32, u32) {
+    b.window.push(label(
+        "title",
+        &format!("{} 設定", module.label()),
+        ACCENT,
+        "top_middle",
+        (0, 6),
+        1.0,
+    ));
+    b.plain_button("back", "< 返回", 10, 4, 44, KEY_FILL);
+    let mut y = 26;
+    for param in params::of(module) {
+        let value = state.values[param.p as usize];
+        let id = format!("p.{}", param.key);
+        let label_text = escape(param.label);
+        let declared = match param.kind {
+            params::Kind::Toggle => format!(
+                "{{\"kind\":\"toggle\",\"id\":\"{id}\",\"label\":\"{label_text}\",\"value\":{}}}",
+                value > 0.5
+            ),
+            params::Kind::Slider { min, max, step } => format!(
+                "{{\"kind\":\"slider\",\"id\":\"{id}\",\"label\":\"{label_text}\",\"value\":{},\
+                 \"min\":{min},\"max\":{max},\"step\":{step}}}",
+                value.clamp(min, max)
+            ),
+        };
+        let index = b.declare(declared);
+        let mut inner = vec![rounded("fill", OFF, 2, None)];
+        if param.kind == params::Kind::Toggle {
+            inner.push(rounded(
+                "on",
+                ON,
+                2,
+                Some(&format!("#row_{index}_toggle_enabled")),
+            ));
+        } else {
+            // A slider row is its own track: press or drag anywhere along it.
+            inner.push(rounded("track", "0.3,0.3,0.36,1", 1, None).replace(
+                "\\\"size\\\":[\\\"100%\\\",\\\"100%\\\"]",
+                "\\\"size\\\":[\\\"100%\\\",2],\\\"offset\\\":[0,13],\\\"anchor_from\\\":\\\"top_left\\\",\
+                 \\\"anchor_to\\\":\\\"top_left\\\"",
+            ));
+        }
+        inner.push(caption("name", param.label, 150, 6, "left", WHITE));
+        inner.push(caption(
+            "value",
+            &format!("#row_{index}_value"),
+            80,
+            (SETTINGS_W - 86) as i32,
+            "right",
+            KEY_TEXT,
+        ));
+        b.window.push(button(index, 10, y, SETTINGS_W, &inner));
+        y += ROW as i32;
+    }
+    (SETTINGS_W + 20, y as u32 + 8)
 }
 
 /// Left edge of a column inside the window; the column past the last gives the window width.
 fn column_x(column: usize) -> i32 {
-    10 + column as i32 * (BUTTON.0 as i32 + 10)
+    10 + column as i32 * (COLUMN_W as i32 + 10)
 }
