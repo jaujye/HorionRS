@@ -28,19 +28,21 @@ ClickGui 用 `Insert` 或右 `Shift` 開關，需要 `controls` 授權。開關�
 
 ## Jetpack（客戶端 fork）
 
-在 `jetpack` 分支的 Cinnabar 裡，遊戲中按 **F3+J** 開關。開啟時沿視線方向以每 tick 1 格（每秒 20 格）移動，看哪飛哪，地形碰撞照常生效，也不會累積摔落距離。
+在 `jetpack` 分支的 Cinnabar 裡，遊戲中按 **F** 開關（選單、背包或聊天輸入框開著時不作用），聊天欄會顯示 `[Debug] Jetpack: on/off`。開啟時沿視線方向以每 tick 1 格（每秒 20 格）移動，看哪飛哪，地形碰撞照常生效，也不會累積摔落距離。
 
 改動集中在三處：
 
 - `crates/sim/src/simulator/jetpack.rs`：`MovementInput.jetpack` 有值時，取代該 tick 的移動速度。騎乘時不作用。
 - `crates/gameplay/src/movement/physics.rs`：`LocalPhysicsController::set_jetpack` 保存速度，每個 tick 寫進輸入。輸入會被保留，伺服器修正位置後的重播也會帶著 Jetpack。
-- `app/src/hud_tools/debug_overlay.rs`：F3+J 按鍵。
+- `app/src/hud_tools/debug_overlay.rs`：F 鍵開關。
+
+原版 Cinnabar 的 F 是自由視角（Freelook），這個分支把它的預設鍵移除了。需要的話到 Settings → Controls 重新指定。
 
 伺服器若驗證移動（多數有反作弊的伺服器都會），會把你拉回原位或直接踢出。只適合自己的伺服器或沒有反作弊的環境。
 
 ## 沒有實作的 Horion 功能
 
-- **Freecam**：mod 的相機只能在玩家附近偏移（往後 8 格，上下左右 2 格）。Cinnabar 的開發者版本有 `--freecam` 啟動參數可替代，內建的 freelook 也可以部分替代。
+- **Freecam**：mod 的相機只能在玩家附近偏移（往後 8 格，上下左右 2 格）。Cinnabar 的開發者版本有 `--freecam` 啟動參數可替代，內建的 freelook 也可以部分替代（`jetpack` 分支沒有預設鍵，要自己綁）。
 - **AirJump**：mod 只能送出一般跳躍輸入，物理照原版，空中跳不起來。要做得像 Jetpack 一樣改 fork。
 - **InventoryMove**：開啟介面時，mod 無法覆寫移動輸入。
 
