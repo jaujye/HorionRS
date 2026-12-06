@@ -11,5 +11,6 @@
   "render": true,
   "render_depth": true,
   "world_draw": true,
+  "render_material": true,
   "render_through_walls": true
 }

@@ -7,6 +7,7 @@
 
 mod draw;
 mod params;
+mod schematic;
 mod ui;
 
 use mod_api::bindings::{
@@ -41,9 +42,10 @@ pub enum Module {
     AutoSneak,
     Bhop,
     Jetpack,
+    Schematic,
 }
 
-pub const MODULES: [Module; 14] = [
+pub const MODULES: [Module; 15] = [
     Module::Esp,
     Module::Tracers,
     Module::ChestEsp,
@@ -58,6 +60,7 @@ pub const MODULES: [Module; 14] = [
     Module::AutoSneak,
     Module::Bhop,
     Module::Jetpack,
+    Module::Schematic,
 ];
 
 impl Module {
@@ -78,6 +81,7 @@ impl Module {
             Self::AutoSneak => "autosneak",
             Self::Bhop => "bhop",
             Self::Jetpack => "jetpack",
+            Self::Schematic => "schematic",
         }
     }
 
@@ -97,6 +101,7 @@ impl Module {
             Self::AutoSneak => "自動潛行",
             Self::Bhop => "連跳",
             Self::Jetpack => "噴射背包",
+            Self::Schematic => "投影",
         }
     }
 
@@ -183,6 +188,7 @@ pub struct State {
     /// Seconds since load, for animated colours.
     pub clock: f32,
     pub counts: Option<draw::ChunkCounts>,
+    pub schematic: schematic::Schematic,
     /// The first refused host call, shown on the HUD so a missing grant is visible.
     pub problem: Option<String>,
 }
@@ -209,6 +215,7 @@ impl State {
             hud_text: String::new(),
             clock: 0.0,
             counts: None,
+            schematic: schematic::Schematic::new(),
             problem: None,
         }
     }
@@ -310,6 +317,7 @@ fn frame(state: &mut State) {
         state.scope = scope;
         state.geometry = None;
         state.dirty_outputs = true;
+        state.schematic.scope_changed();
     }
 
     if state.settings_dirty {
@@ -351,6 +359,9 @@ fn frame(state: &mut State) {
 
     if let Some(world) = &world {
         draw::world(state, world, gameplay_frame.as_ref(), &actors, local);
+    }
+    if let Some(world) = world.as_ref().filter(|_| state.enabled(Module::Schematic)) {
+        schematic::frame(state, world.dimension, world.position, gameplay_frame.is_some());
     }
     movement(state, gameplay_frame.is_some());
 
@@ -409,13 +420,72 @@ fn handle_event(state: &mut State, id: &str, value: f32) {
     } else if let Some(module) = id.strip_prefix("k.").and_then(Module::from_id) {
         start_capture(state, Target::Module(module));
     } else if let Some(module) = id.strip_prefix("s.").and_then(Module::from_id) {
+        if module == Module::Schematic {
+            state.schematic.refresh_files();
+        }
         state.page = Some(module);
         state.dirty_panel = true;
+    } else if let Some(action) = id.strip_prefix("sc.") {
+        schematic_action(state, action);
     } else if let Some(param) = id.strip_prefix("p.").and_then(params::by_key) {
         state.values[param.p as usize] = params::sanitize(param, value);
         state.dirty_outputs = true;
         state.mark_settings();
     }
+}
+
+/// The schematic page's buttons: file choice, placement, turn and mirror.
+fn schematic_action(state: &mut State, action: &str) {
+    let feet = || {
+        player_state::read_world().ok().flatten().map(|w| {
+            let (x, y, z) = w.position;
+            (x.floor() as i32, y.floor() as i32, z.floor() as i32)
+        })
+    };
+    let s = &mut state.schematic;
+    let mut transform = s.placement.transform;
+    match action {
+        "refresh" => s.refresh_files(),
+        "unload" => s.unload(),
+        "here" => {
+            if let Some(feet) = feet() {
+                s.place_at(feet);
+            }
+        }
+        "rot" => {
+            transform.turns = (transform.turns + 1) % 4;
+            s.set_transform(transform);
+        }
+        "mir" => {
+            transform.mirror = !transform.mirror;
+            s.set_transform(transform);
+        }
+        _ => {
+            let step = |axis: &str| match axis {
+                "x-" => Some((-1, 0, 0)),
+                "x+" => Some((1, 0, 0)),
+                "y-" => Some((0, -1, 0)),
+                "y+" => Some((0, 1, 0)),
+                "z-" => Some((0, 0, -1)),
+                "z+" => Some((0, 0, 1)),
+                _ => None,
+            };
+            if let Some(delta) = step(action) {
+                s.shift(delta);
+            } else if let Some(file) = action
+                .strip_prefix("f.")
+                .and_then(|i| i.parse::<usize>().ok())
+                .and_then(|i| s.files.get(i).cloned())
+            {
+                if let Some(feet) = feet() {
+                    s.placement.origin = feet;
+                }
+                s.load(&file);
+            }
+        }
+    }
+    state.dirty_panel = true;
+    state.mark_settings();
 }
 
 fn start_capture(state: &mut State, target: Target) {
@@ -670,6 +740,21 @@ fn load_settings(state: &mut State, stored: &str) {
             }
         }
     }
+    if let Some(schem) = json["schem"].as_object() {
+        let placement = &mut state.schematic.placement;
+        let coordinate = |i: usize| {
+            schem["o"][i]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .unwrap_or(0)
+        };
+        placement.origin = (coordinate(0), coordinate(1), coordinate(2));
+        placement.transform.turns = schem["t"].as_u64().unwrap_or(0) as u8 % 4;
+        placement.transform.mirror = schem["m"].as_bool().unwrap_or(false);
+        if let Some(file) = schem["file"].as_str().filter(|f| !f.is_empty()) {
+            state.schematic.load(file);
+        }
+    }
     if let Some(values) = json["p"].as_object() {
         for (key, value) in values {
             if let (Some(param), Some(value)) = (params::by_key(key), value.as_f64()) {
@@ -693,8 +778,16 @@ fn save_settings(state: &State) -> String {
         .iter()
         .map(|p| format!("\"{}\":{}", p.key, state.values[p.p as usize]))
         .collect();
+    let placement = &state.schematic.placement;
+    let (x, y, z) = placement.origin;
+    let schem = format!(
+        "{{\"file\":\"{}\",\"o\":[{x},{y},{z}],\"t\":{},\"m\":{}}}",
+        ui::escape(&placement.file),
+        placement.transform.turns,
+        placement.transform.mirror
+    );
     format!(
-        "{{\"v\":2,\"on\":[{}],\"keys\":{{{}}},\"p\":{{{}}}}}",
+        "{{\"v\":2,\"on\":[{}],\"keys\":{{{}}},\"p\":{{{}}},\"schem\":{schem}}}",
         on.join(","),
         keys.join(","),
         values.join(",")

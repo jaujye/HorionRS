@@ -112,6 +112,9 @@ pub fn hud_json(
             left.push(timings.join("  "));
         }
     }
+    if state.enabled(Module::Schematic) {
+        left.extend(state.schematic.hud_lines(state.flag(P::SchemMaterials)));
+    }
     let top = if hud { 14 } else { 2 };
     for (row, text) in left.iter().enumerate() {
         controls.push(label(
@@ -435,7 +438,65 @@ fn settings_page(state: &State, module: Module, b: &mut Builder) -> (u32, u32) {
         b.window.push(button(index, 10, y, SETTINGS_W, &inner));
         y += ROW as i32;
     }
+    if module == Module::Schematic {
+        y = schematic_controls(state, b, y + 4);
+    }
     (SETTINGS_W + 20, y as u32 + 8)
+}
+
+/// Files in the schematic folder, then placement, turn and mirror buttons.
+fn schematic_controls(state: &State, b: &mut Builder, mut y: i32) -> i32 {
+    /// Files listed; more would outgrow the window.
+    const MAX_FILES: usize = 12;
+    let s = &state.schematic;
+    let third = (SETTINGS_W - 2 * GAP) / 3;
+    let thirds = |i: u32| 10 + (i * (third + GAP)) as i32;
+    b.plain_button("sc.refresh", "重新整理清單", thirds(0), y, third, KEY_FILL);
+    b.plain_button("sc.here", "放在腳下", thirds(1), y, third, KEY_FILL);
+    b.plain_button("sc.unload", "卸載", thirds(2), y, third, KEY_FILL);
+    y += ROW as i32;
+    let sixth = (SETTINGS_W - 5 * GAP) / 6;
+    for (i, (id, text)) in [
+        ("sc.x-", "X-"),
+        ("sc.x+", "X+"),
+        ("sc.y-", "Y-"),
+        ("sc.y+", "Y+"),
+        ("sc.z-", "Z-"),
+        ("sc.z+", "Z+"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 10 + (i as u32 * (sixth + GAP)) as i32;
+        b.plain_button(id, text, x, y, sixth, KEY_FILL);
+    }
+    y += ROW as i32;
+    let transform = s.placement.transform;
+    let half = (SETTINGS_W - GAP) / 2;
+    b.plain_button(
+        "sc.rot",
+        &format!("旋轉 {}°", u32::from(transform.turns) * 90),
+        10,
+        y,
+        half,
+        KEY_FILL,
+    );
+    let mirror = if transform.mirror { ON } else { KEY_FILL };
+    b.plain_button("sc.mir", "鏡像 X", 10 + (half + GAP) as i32, y, half, mirror);
+    y += ROW as i32 + 4;
+    b.window.push(label("files", "schematics 資料夾", DIM, "top_left", (10, y), 1.0));
+    y += 12;
+    for (i, file) in s.files.iter().take(MAX_FILES).enumerate() {
+        let fill = if *file == s.placement.file { ON } else { OFF };
+        b.plain_button(&format!("sc.f.{i}"), file, 10, y, SETTINGS_W, fill);
+        y += ROW as i32;
+    }
+    if s.files.len() > MAX_FILES {
+        let more = format!("…還有 {} 個檔案", s.files.len() - MAX_FILES);
+        b.window.push(label("more", &more, DIM, "top_left", (10, y), 1.0));
+        y += 12;
+    }
+    y
 }
 
 /// Left edge of a column inside the window; the column past the last gives the window width.

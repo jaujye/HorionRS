@@ -5,7 +5,7 @@
 | 部分 | 位置 | 說明 |
 | --- | --- | --- |
 | HorionRS mod | 本 repo | WebAssembly 個人 mod，不修改客戶端，所有能力經過 Cinnabar 的授權（grant）機制 |
-| 客戶端 fork | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/jetpack) 的 `jetpack` 分支 | mod API 做不到的功能（Jetpack、渲染控制），直接改客戶端 |
+| 客戶端 fork | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/horionrs) 的 `horionrs` 分支 | mod API 做不到的功能（Jetpack、渲染控制），直接改客戶端 |
 
 ## Mod 模組
 
@@ -24,6 +24,7 @@
 | 自動疾跑 AutoSprint | 自動疾跑 | — | `movement` |
 | 自動潛行 AutoSneak | 自動潛行 | — | `movement` |
 | 連跳 Bhop | 移動中落地即跳 | 保持疾跑 | `movement` |
+| 投影 Schematic | Litematica 風格建築投影（見下方） | 比對世界、錯誤標示、單層顯示、材料清單 | `world_draw`、`render_material`、`terrain`、`hud` |
 | 噴射背包 Jetpack | 沿視線方向飛行 | 速度（每 tick 0.1–2 格） | 需要客戶端 fork |
 
 ### ClickGui
@@ -74,9 +75,23 @@ mod 載入時由 mod 的按鍵（預設 F）控制，客戶端自己的 F 鍵會
 
 伺服器若驗證移動（多數有反作弊的伺服器都會），會把你拉回原位或直接踢出。只適合自己的伺服器或沒有反作弊的環境。
 
+## 投影 (Schematic)
+
+讀取 mod 旁邊 `schematics` 資料夾裡的基岩版 `.mcstructure`（結構方塊或 `/structure save` 匯出的檔案）。資料夾在第一次載入 mod 時自動建立。
+
+- ClickGui → 投影 → `>` 打開設定頁，點檔名載入，投影會放在你腳下（結構的最小角落）。
+- `X± Y± Z±` 移動一格，`放在腳下` 重新定位，`旋轉`、`鏡像 X` 改變方向。位置與檔案存在設定檔裡。
+- 缺少的方塊以真實貼圖顯示；放對的方塊會自動從投影消失，放錯的方塊是紅框，方塊對但方向或狀態不同是橘框。
+- `只顯示單層` 搭配 `顯示層` 一次只顯示一層。HUD 顯示缺少、錯誤數量與材料清單。
+- 比對一次讀取 16×16×16 格，只比對你 128 格內的區域，大型投影要走近才會更新。
+
+**限制**：體積上限 524,288 格、每邊 384 格；旋轉時只轉換常見的方向狀態（`facing_direction`、`weirdo_direction`、`direction`、`minecraft:cardinal_direction`、`pillar_axis`），其他方塊保持原方向。
+
+讀取資料夾需要 [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/horionrs) 的 `horionrs` 分支：它讓 `assets` 介面讀取 `schematics/` 底下的檔案（唯讀、不能跳出資料夾）。原版客戶端會在 HUD 顯示「讀不到 schematics 資料夾」。
+
 ## 沒有實作的 Horion 功能
 
-- **Freecam**：mod 的相機只能在玩家附近偏移（往後 8 格，上下左右 2 格）。Cinnabar 的開發者版本有 `--freecam` 啟動參數可替代，內建的 freelook 也可以部分替代（`jetpack` 分支沒有預設鍵，要自己綁）。
+- **Freecam**：mod 的相機只能在玩家附近偏移（往後 8 格，上下左右 2 格）。Cinnabar 的開發者版本有 `--freecam` 啟動參數可替代，內建的 freelook 也可以部分替代（`horionrs` 分支沒有預設鍵，要自己綁）。
 - **AirJump**：mod 只能送出一般跳躍輸入，物理照原版，空中跳不起來。要做得像 Jetpack 一樣改 fork。
 - **InventoryMove**：開啟介面時，mod 無法覆寫移動輸入。
 
@@ -87,7 +102,7 @@ Cinnabar 本身已有 Java 風格的 F3 除錯畫面，按住除錯鍵再按 `G`
 需要 Rust 1.99.0 和 `wasm32-unknown-unknown` 目標，以及一份 Cinnabar 原始碼（用它的 `mod-host` 工具打包 mod）。放在 `cinnabar` 子資料夾即可，該資料夾不會被這個 repo 追蹤：
 
 ```powershell
-git clone -b jetpack https://github.com/jaujye/cinnabar.git cinnabar
+git clone -b horionrs https://github.com/jaujye/cinnabar.git cinnabar
 .\build.ps1 -Cinnabar .\cinnabar
 ```
 

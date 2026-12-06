@@ -67,9 +67,15 @@ pub enum P {
     OutWalls,
     BhopSprint,
     JetSpeed,
+    SchemVerify,
+    SchemWrong,
+    SchemWalls,
+    SchemLayer,
+    SchemLayerY,
+    SchemMaterials,
 }
 
-pub const COUNT: usize = P::JetSpeed as usize + 1;
+pub const COUNT: usize = P::SchemMaterials as usize + 1;
 
 const T: Kind = Kind::Toggle;
 const fn s(min: f32, max: f32, step: f32) -> Kind {
@@ -131,6 +137,12 @@ params! {
     OutWalls, Outline, "outline.walls", "穿牆顯示", T, 0.0;
     BhopSprint, Bhop, "bhop.sprint", "保持疾跑", T, 1.0;
     JetSpeed, Jetpack, "jetpack.speed", "速度(格/tick)", s(0.1, 2.0, 0.1), 1.0;
+    SchemVerify, Schematic, "schematic.verify", "比對世界方塊", T, 1.0;
+    SchemWrong, Schematic, "schematic.wrong", "標示錯誤方塊", T, 1.0;
+    SchemWalls, Schematic, "schematic.walls", "錯誤標示穿牆", T, 0.0;
+    SchemLayer, Schematic, "schematic.layer", "只顯示單層", T, 0.0;
+    SchemLayerY, Schematic, "schematic.layery", "顯示層(相對高度)", s(0.0, 383.0, 1.0), 0.0;
+    SchemMaterials, Schematic, "schematic.materials", "HUD 材料清單", T, 1.0;
 }
 
 /// Defaults in `P` order, for the const state initializer.
