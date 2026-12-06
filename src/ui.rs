@@ -8,7 +8,7 @@ use crate::{MODULES, Module};
 const NAMESPACE: &str = "horionrs";
 const ROW: u32 = 18;
 const BUTTON: (u32, u32) = (120, 16);
-const COLUMNS: [&str; 2] = ["Visual", "Movement"];
+const COLUMNS: [&str; 2] = ["視覺", "移動"];
 
 /// Escapes text for a JSON string literal.
 fn escape(text: &str) -> String {
@@ -62,7 +62,7 @@ pub fn hud_json(
     )];
     let mut left = Vec::new();
     if let Some((x, y, z)) = feet {
-        left.push(format!("XYZ: {x:.1} {y:.1} {z:.1}"));
+        left.push(format!("座標: {x:.1} {y:.1} {z:.1}"));
     }
     let mut timings = String::new();
     if let Some(fps) = fps {
@@ -72,7 +72,7 @@ pub fn hud_json(
         if !timings.is_empty() {
             timings.push_str("  ");
         }
-        timings.push_str(&format!("Ping: {ping}ms"));
+        timings.push_str(&format!("延遲: {ping}ms"));
     }
     if !timings.is_empty() {
         left.push(timings);
@@ -99,7 +99,7 @@ pub fn hud_json(
         .into_iter()
         .filter(|m| on[*m as usize] && *m != Module::Hud)
         .collect();
-    enabled.sort_by_key(|m| std::cmp::Reverse(m.label().len()));
+    enabled.sort_by_key(|m| std::cmp::Reverse(m.label().chars().count()));
     for (row, module) in enabled.iter().enumerate() {
         controls.push(label(
             &format!("module{row}"),

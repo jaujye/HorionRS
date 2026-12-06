@@ -71,17 +71,17 @@ impl Module {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Esp => "ESP",
-            Self::Tracers => "Tracers",
-            Self::ChestEsp => "ChestESP",
-            Self::NameTags => "NameTags",
-            Self::Hud => "HUD",
-            Self::ChunkBorders => "ChunkBorders",
-            Self::FullBright => "FullBright",
-            Self::RainbowSky => "RainbowSky",
-            Self::AutoSprint => "AutoSprint",
-            Self::AutoSneak => "AutoSneak",
-            Self::Bhop => "Bhop",
+            Self::Esp => "玩家透視",
+            Self::Tracers => "追蹤線",
+            Self::ChestEsp => "箱子透視",
+            Self::NameTags => "名牌強化",
+            Self::Hud => "資訊顯示",
+            Self::ChunkBorders => "區塊邊界",
+            Self::FullBright => "全亮",
+            Self::RainbowSky => "彩虹天空",
+            Self::AutoSprint => "自動疾跑",
+            Self::AutoSneak => "自動潛行",
+            Self::Bhop => "連跳",
         }
     }
 
@@ -152,7 +152,7 @@ impl State {
             Ok(value) => Some(value),
             Err(error) => {
                 if self.problem.is_none() {
-                    let text: String = format!("{what}: {error:?}")
+                    let text: String = format!("錯誤 {what}: {error:?}")
                         .chars()
                         .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
                         .take(96)
@@ -390,7 +390,7 @@ fn refresh_hud(state: &mut State, feet: Option<(f32, f32, f32)>) {
                 state
                     .problem
                     .as_deref()
-                    .unwrap_or("HorionRS: grant HUD and Controls to use the ClickGui (Insert)"),
+                    .unwrap_or("HorionRS：請授權 hud 與 controls，按 Insert 開啟選單"),
             );
         }
         state.hud_text = text;
