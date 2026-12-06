@@ -6,8 +6,11 @@
 # module as a component and embeds grants.json as the mod's permission request.
 param(
     [Parameter(Mandatory = $true)][string]$Cinnabar,
-    [string]$Output = (Join-Path $PSScriptRoot 'dist\horion_rs.wasm')
+    [string]$Output
 )
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty while parameter defaults are evaluated.
+$root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $Output) { $Output = Join-Path $root 'dist\horion_rs.wasm' }
 # Cargo reports progress on stderr, which Windows PowerShell turns into errors under
 # 'Stop'; failures are detected through $LASTEXITCODE instead.
 $ErrorActionPreference = 'Continue'
@@ -21,11 +24,11 @@ if (-not $env:RUSTUP_TOOLCHAIN -and -not (Test-Path $vswhere) `
     $env:RUSTUP_TOOLCHAIN = '1.99.0-x86_64-pc-windows-gnu'
 }
 
-$module = Join-Path $PSScriptRoot 'target\wasm32-unknown-unknown\release\horion_rs.wasm'
-$grants = Join-Path $PSScriptRoot 'grants.json'
+$module = Join-Path $root 'target\wasm32-unknown-unknown\release\horion_rs.wasm'
+$grants = Join-Path $root 'grants.json'
 New-Item -ItemType Directory -Force (Split-Path $Output) | Out-Null
 
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     cargo build --target wasm32-unknown-unknown --release
     if ($LASTEXITCODE -ne 0) { throw 'building the mod failed' }
