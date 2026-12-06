@@ -39,6 +39,8 @@ const BLUE: Color = (0.25, 0.25, 1.0, 1.0);
 const CYAN: Color = (0.0, 0.6, 0.6, 1.0);
 const YELLOW: Color = (1.0, 1.0, 0.0, 1.0);
 const RED: Color = (1.0, 0.0, 0.0, 1.0);
+/// Per-block grid lines on the chunk's four walls, dimmer than the 2-block marks.
+const GRID: Color = (0.85, 0.85, 0.85, 0.45);
 
 /// Unit geometries, scaled and placed per instance.
 #[derive(Clone, Copy)]
@@ -293,21 +295,29 @@ fn chunk_borders(geometry: Geometry, dimension: i32, feet: (f32, f32, f32)) -> V
             );
         }
     }
-    // Every second block along the four faces of this chunk.
-    for step in (2..CHUNK).step_by(2) {
-        let color = if step % 4 == 0 { CYAN } else { YELLOW };
+    // Every block along the four faces of this chunk: a per-block grid on each wall.
+    for step in 1..CHUNK {
+        let color = if step % 4 == 0 {
+            CYAN
+        } else if step % 2 == 0 {
+            YELLOW
+        } else {
+            GRID
+        };
         vertical(chunk_x + step, chunk_z, color);
         vertical(chunk_x + step, chunk_z + CHUNK, color);
         vertical(chunk_x, chunk_z + step, color);
         vertical(chunk_x + CHUNK, chunk_z + step, color);
     }
-    for y in (base..=base + BORDER_HEIGHT).step_by(2) {
+    for y in base..=base + BORDER_HEIGHT {
         let color = if y.rem_euclid(16) == 0 {
             BLUE
         } else if y.rem_euclid(8) == 0 {
             CYAN
-        } else {
+        } else if y.rem_euclid(2) == 0 {
             YELLOW
+        } else {
+            GRID
         };
         draws.push(place(
             geometry.ring,
