@@ -428,7 +428,17 @@ fn handle_event(state: &mut State, id: &str, value: f32) {
     } else if let Some(action) = id.strip_prefix("sc.") {
         schematic_action(state, action);
     } else if let Some(param) = id.strip_prefix("p.").and_then(params::by_key) {
-        state.values[param.p as usize] = params::sanitize(param, value);
+        let value = params::sanitize(param, value);
+        state.values[param.p as usize] = value;
+        // The host re-applies the last panel the mod sent every frame, so echo the new value
+        // back or the row snaps to its old one (toggles could never turn back on).
+        let value = match param.kind {
+            params::Kind::Toggle => (value > 0.5).to_string(),
+            params::Kind::Slider { .. } => value.to_string(),
+        };
+        let patch = format!("{{\"controls\":[{{\"id\":\"{id}\",\"value\":{value}}}]}}");
+        let result = panel::update_content(&patch);
+        state.note("panel", result);
         state.dirty_outputs = true;
         state.mark_settings();
     }
