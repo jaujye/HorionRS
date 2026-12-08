@@ -113,8 +113,13 @@ fn region_cell(source: &Source, region: &Region, (x, y, z): (i32, i32, i32)) -> 
 }
 
 /// Parses a Java `.litematic` file (gzip, big-endian NBT), converting blocks to Bedrock.
+#[cfg(test)]
 pub fn parse_litematic(compressed: &[u8]) -> Result<Structure, String> {
-    let bytes = gunzip(compressed)?;
+    parse_litematic_nbt(gunzip(compressed)?)
+}
+
+/// Parses the inflated NBT of a `.litematic` file, converting blocks to Bedrock.
+pub fn parse_litematic_nbt(bytes: Vec<u8>) -> Result<Structure, String> {
     let root = nbt::parse(&bytes, Order::Big)?;
     let Some(Tag::Compound(regions)) = root.get("Regions") else {
         return Err("缺少 Regions".into());
@@ -205,16 +210,27 @@ pub fn parse_litematic(compressed: &[u8]) -> Result<Structure, String> {
 /// Largest decompressed file accepted, so a hostile archive cannot exhaust guest memory.
 const MAX_INFLATED: usize = 8 * 1024 * 1024;
 
-/// Strips a gzip header and inflates the deflate stream.
+/// Strips a gzip header and inflates the deflate stream in one go.
+#[cfg(test)]
 fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut inflater = Inflater::new(data)?;
+    loop {
+        if let Some(done) = inflater.step(data) {
+            return done;
+        }
+    }
+}
+
+/// Byte range of the deflate stream inside a gzip file.
+fn gzip_body(data: &[u8]) -> Result<std::ops::Range<usize>, String> {
     if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
         return Err("不是 gzip 檔案".into());
     }
     let flags = data[3];
     let mut at = 10;
     if flags & 4 != 0 {
-        let extra = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-        at += 2 + extra;
+        let extra = data.get(at..at + 2).ok_or("gzip 標頭錯誤")?;
+        at += 2 + usize::from(u16::from_le_bytes([extra[0], extra[1]]));
     }
     for flag in [8, 16] {
         if flags & flag != 0 {
@@ -224,9 +240,59 @@ fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
     if flags & 2 != 0 {
         at += 2;
     }
-    let body = data.get(at..data.len() - 8).ok_or("gzip 標頭錯誤")?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(body, MAX_INFLATED)
-        .map_err(|_| "解壓縮失敗或檔案太大".to_owned())
+    let end = data.len() - 8;
+    if at > end {
+        return Err("gzip 標頭錯誤".into());
+    }
+    Ok(at..end)
+}
+
+/// A gzip stream inflated a slice at a time, so a large file spreads over many frames.
+pub struct Inflater {
+    state: Box<miniz_oxide::inflate::stream::InflateState>,
+    body: std::ops::Range<usize>,
+    out: Vec<u8>,
+}
+
+impl Inflater {
+    /// Output bytes produced per step.
+    const STEP: usize = 8 * 1024;
+
+    pub fn new(data: &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            state: miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw),
+            body: gzip_body(data)?,
+            out: Vec::new(),
+        })
+    }
+
+    /// Inflates up to [`Self::STEP`] more bytes of `data` (the same file as [`Self::new`]);
+    /// the whole output once the stream ends.
+    pub fn step(&mut self, data: &[u8]) -> Option<Result<Vec<u8>, String>> {
+        use miniz_oxide::{MZFlush, MZStatus};
+        let input = data.get(self.body.clone()).unwrap_or_default();
+        let at = self.out.len();
+        if at + Self::STEP > MAX_INFLATED {
+            return Some(Err("解壓後檔案太大".into()));
+        }
+        self.out.resize(at + Self::STEP, 0);
+        let result = miniz_oxide::inflate::stream::inflate(
+            &mut self.state,
+            input,
+            &mut self.out[at..],
+            MZFlush::None,
+        );
+        self.body.start += result.bytes_consumed;
+        self.out.truncate(at + result.bytes_written);
+        match result.status {
+            Ok(MZStatus::StreamEnd) => Some(Ok(std::mem::take(&mut self.out))),
+            Ok(_) if result.bytes_consumed == 0 && result.bytes_written == 0 => {
+                Some(Err("壓縮資料不完整".into()))
+            }
+            Ok(_) => None,
+            Err(_) => Some(Err("解壓縮失敗".into())),
+        }
+    }
 }
 
 fn check_size((x, y, z): (i32, i32, i32)) -> Result<(), String> {
@@ -576,6 +642,30 @@ mod tests {
         out.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
         out.extend([0; 8]);
         out
+    }
+
+    #[test]
+    fn inflates_a_large_file_over_many_steps() {
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let file = gzip(&data);
+        let mut inflater = Inflater::new(&file).unwrap();
+        let mut steps = 0;
+        let out = loop {
+            steps += 1;
+            if let Some(done) = inflater.step(&file) {
+                break done.unwrap();
+            }
+        };
+        assert_eq!(out, data);
+        assert!(steps > 10);
+        assert!(Inflater::new(&file[..12]).is_err());
+        let mut cut = Inflater::new(&file[..file.len() / 2]).unwrap();
+        let result = loop {
+            if let Some(done) = cut.step(&file[..file.len() / 2]) {
+                break done;
+            }
+        };
+        assert!(result.is_err());
     }
 
     #[test]

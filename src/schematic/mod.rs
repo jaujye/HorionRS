@@ -28,6 +28,10 @@ const FOLDER: &str = "schematics/";
 const READ_CHUNK: u32 = 512 * 1024;
 /// Fuel left for the rest of the frame when a job pauses.
 const RESERVE: u64 = 250_000;
+/// Fuel a frame must still have to parse a whole file at once.
+const PARSE_FUEL: u64 = 600_000;
+/// Frames a parse waits for [`PARSE_FUEL`] before trying anyway.
+const PARSE_PATIENCE: u32 = 30;
 /// Iterations between fuel checks, which are host calls themselves.
 const CHECK_EVERY: usize = 512;
 /// Block edits per `update-blocks` call.
@@ -86,6 +90,10 @@ pub struct Placement {
 enum Job {
     Idle,
     Read { offset: u64, length: u64, bytes: Vec<u8> },
+    /// Inflates a `.litematic` a slice at a time.
+    Inflate { compressed: Vec<u8>, inflater: Box<model::Inflater> },
+    /// Parses the file once a frame has fuel to spare; `litematic` bytes are already inflated.
+    Parse { bytes: Vec<u8>, litematic: bool, waited: u32 },
     /// Decodes source cells into placed order.
     Place { index: usize },
     /// Builds and uploads the block grid from the current statuses.
@@ -215,6 +223,11 @@ impl Schematic {
                 self.message = Some("讀不到 schematics 資料夾 (需要 HorionRS 分支客戶端)".into());
             }
         }
+    }
+
+    /// A whole-file parse is next, which needs most of a frame's fuel.
+    pub fn wants_whole_frame(&self) -> bool {
+        matches!(self.job, Job::Parse { .. })
     }
 
     /// Browses into `folder` (a relative path ending in `/`), or up one level for `None`.
@@ -626,23 +639,20 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
                             return;
                         }
                         let bytes = std::mem::take(bytes);
-                        let parsed = if s.placement.file.ends_with(".litematic") {
-                            model::parse_litematic(&bytes)
+                        s.job = if s.placement.file.ends_with(".litematic") {
+                            match model::Inflater::new(&bytes) {
+                                Ok(inflater) => Job::Inflate {
+                                    compressed: bytes,
+                                    inflater: Box::new(inflater),
+                                },
+                                Err(error) => {
+                                    s.message = Some(format!("格式錯誤: {error}"));
+                                    Job::Idle
+                                }
+                            }
                         } else {
-                            model::parse_mcstructure(bytes)
+                            Job::Parse { bytes, litematic: false, waited: 0 }
                         };
-                        match parsed {
-                            Ok(structure) => {
-                                let (x, y, z) = structure.size;
-                                s.message = Some(format!("{x}×{y}×{z}，建立中…"));
-                                s.structure = Some(structure);
-                                s.job = Job::Place { index: 0 };
-                            }
-                            Err(error) => {
-                                s.message = Some(format!("格式錯誤: {error}"));
-                                s.job = Job::Idle;
-                            }
-                        }
                         return;
                     }
                     Ok(_) => {
@@ -656,6 +666,45 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
                         return;
                     }
                 }
+            }
+            Job::Inflate { compressed, inflater } => match inflater.step(compressed) {
+                None => {}
+                Some(Ok(bytes)) => {
+                    s.message = Some("解析中…".into());
+                    s.job = Job::Parse { bytes, litematic: true, waited: 0 };
+                    // Parsing wants a fresh frame.
+                    return;
+                }
+                Some(Err(error)) => {
+                    s.message = Some(format!("格式錯誤: {error}"));
+                    s.job = Job::Idle;
+                    return;
+                }
+            },
+            Job::Parse { bytes, litematic, waited } => {
+                if budget::remaining_fuel() < PARSE_FUEL && *waited < PARSE_PATIENCE {
+                    *waited += 1;
+                    return;
+                }
+                let bytes = std::mem::take(bytes);
+                let parsed = if *litematic {
+                    model::parse_litematic_nbt(bytes)
+                } else {
+                    model::parse_mcstructure(bytes)
+                };
+                match parsed {
+                    Ok(structure) => {
+                        let (x, y, z) = structure.size;
+                        s.message = Some(format!("{x}×{y}×{z}，建立中…"));
+                        s.structure = Some(structure);
+                        s.job = Job::Place { index: 0 };
+                    }
+                    Err(error) => {
+                        s.message = Some(format!("格式錯誤: {error}"));
+                        s.job = Job::Idle;
+                    }
+                }
+                return;
             }
             Job::Place { index } => {
                 let Some(structure) = &s.structure else {

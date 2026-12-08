@@ -368,10 +368,14 @@ fn frame(state: &mut State) {
     };
     let local = world.as_ref().map_or(0, |w| w.runtime_id);
 
-    if let Some(world) = &world {
+    let schematic_on = state.enabled(Module::Schematic);
+    // Parsing a whole file takes most of a frame's fuel: that frame the schematic goes first
+    // and the other world drawing waits a frame (its retained output stays on screen).
+    let parse_frame = schematic_on && state.schematic.wants_whole_frame();
+    if let Some(world) = world.as_ref().filter(|_| !parse_frame) {
         draw::world(state, world, gameplay_frame.as_ref(), &actors, local);
     }
-    if let Some(world) = world.as_ref().filter(|_| state.enabled(Module::Schematic)) {
+    if let Some(world) = world.as_ref().filter(|_| schematic_on) {
         let held = controls.as_ref().map_or(&[][..], |c| c.keys_held.as_slice());
         schematic::frame(state, world.dimension, world.position, gameplay_frame.is_some(), held);
     }
