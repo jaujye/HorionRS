@@ -307,6 +307,7 @@ pub fn panel_json(state: &State) -> String {
         window: vec![rounded("background", "0.05,0.05,0.07,0.9", 4, None)],
     };
     let (width, height) = match state.page {
+        _ if state.browser => browser_page(state, &mut builder),
         None => module_list(state, &mut builder),
         Some(module) => settings_page(state, module, &mut builder),
     };
@@ -444,10 +445,8 @@ fn settings_page(state: &State, module: Module, b: &mut Builder) -> (u32, u32) {
     (SETTINGS_W + 20, y as u32 + 8)
 }
 
-/// Files in the schematic folder, then placement, turn and mirror buttons.
+/// Placement, turn, mirror and save buttons, then the way into the file browser.
 fn schematic_controls(state: &State, b: &mut Builder, mut y: i32) -> i32 {
-    /// Files listed; more would outgrow the window.
-    const MAX_FILES: usize = 12;
     let s = &state.schematic;
     let third = (SETTINGS_W - 2 * GAP) / 3;
     let thirds = |i: u32| 10 + (i * (third + GAP)) as i32;
@@ -487,20 +486,60 @@ fn schematic_controls(state: &State, b: &mut Builder, mut y: i32) -> i32 {
     b.plain_button("sc.c1", "角落 1 (腳下)", thirds(0), y, third, KEY_FILL);
     b.plain_button("sc.c2", "角落 2 (腳下)", thirds(1), y, third, KEY_FILL);
     b.plain_button("sc.save", "儲存選取範圍", thirds(2), y, third, KEY_FILL);
-    y += ROW as i32 + 4;
-    b.window.push(label("files", "schematics 資料夾", DIM, "top_left", (10, y), 1.0));
+    y += ROW as i32;
+    b.plain_button("br.open", "開啟投影檔案 (M)", 10, y, SETTINGS_W, ON);
+    y + ROW as i32
+}
+
+/// The schematic file browser (key M): status, folders, then files of the browsed folder.
+fn browser_page(state: &State, b: &mut Builder) -> (u32, u32) {
+    /// Entries listed; more would outgrow the window.
+    const MAX_ENTRIES: usize = 16;
+    let s = &state.schematic;
+    b.window.push(label("title", "投影檔案", ACCENT, "top_middle", (0, 6), 1.0));
+    b.plain_button("back", "< 設定", 10, 4, 44, KEY_FILL);
+    let mut y = 24;
+    let place = format!("schematics/{}", s.dir);
+    b.window.push(label("dir", &place, DIM, "top_left", (10, y), 1.0));
     y += 12;
-    for (i, file) in s.files.iter().take(MAX_FILES).enumerate() {
-        let fill = if *file == s.placement.file { ON } else { OFF };
-        b.plain_button(&format!("sc.f.{i}"), file, 10, y, SETTINGS_W, fill);
+    if let Some(message) = &s.message {
+        b.window.push(label("status", message, KEY_TEXT, "top_left", (10, y), 1.0));
+        y += 12;
+    }
+    let half = (SETTINGS_W - GAP) / 2;
+    b.plain_button("sc.refresh", "重新整理", 10, y, half, KEY_FILL);
+    b.plain_button("sc.unload", "卸載投影", 10 + (half + GAP) as i32, y, half, KEY_FILL);
+    y += ROW as i32 + 2;
+    if !s.dir.is_empty() {
+        b.plain_button("br.up", "..  上一層", 10, y, SETTINGS_W, KEY_FILL);
         y += ROW as i32;
     }
-    if s.files.len() > MAX_FILES {
-        let more = format!("…還有 {} 個檔案", s.files.len() - MAX_FILES);
+    let folders = s.folders.iter().enumerate().map(|(i, f)| (format!("br.d.{i}"), f, true));
+    let files = s.files.iter().enumerate().map(|(i, f)| (format!("sc.f.{i}"), f, false));
+    let entries: Vec<_> = folders.chain(files).collect();
+    for (id, path, folder) in entries.iter().take(MAX_ENTRIES) {
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+        let (text, fill) = if *folder {
+            (format!("[{name}]"), KEY_FILL)
+        } else if **path == s.placement.file {
+            (name.to_owned(), ON)
+        } else {
+            (name.to_owned(), OFF)
+        };
+        b.plain_button(id, &text, 10, y, SETTINGS_W, fill);
+        y += ROW as i32;
+    }
+    if entries.len() > MAX_ENTRIES {
+        let more = format!("…還有 {} 個", entries.len() - MAX_ENTRIES);
         b.window.push(label("more", &more, DIM, "top_left", (10, y), 1.0));
         y += 12;
     }
-    y
+    if entries.is_empty() {
+        b.window.push(label("empty", "(空的)", DIM, "top_left", (10, y), 1.0));
+        y += 12;
+    }
+    b.window.push(label("hint", "點檔案 = 載入到腳下", DIM, "top_left", (10, y + 2), 1.0));
+    (SETTINGS_W + 20, y as u32 + 20)
 }
 
 /// Left edge of a column inside the window; the column past the last gives the window width.

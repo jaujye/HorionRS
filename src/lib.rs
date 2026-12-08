@@ -172,6 +172,10 @@ pub struct State {
     pub values: [f32; params::COUNT],
     /// The open settings page; none is the module list.
     pub page: Option<Module>,
+    /// The schematic file browser (key M) replaces the panel page while open.
+    pub browser: bool,
+    /// The schematic message the panel was last built with, to rebuild when it changes.
+    shown_message: Option<String>,
     capture: Option<Target>,
     /// The panel document needs rebuilding.
     dirty_panel: bool,
@@ -203,6 +207,8 @@ impl State {
             gui_key: String::new(),
             values: params::defaults(),
             page: None,
+            browser: false,
+            shown_message: None,
             capture: None,
             dirty_panel: true,
             dirty_outputs: true,
@@ -328,6 +334,11 @@ fn frame(state: &mut State) {
             state.settings_dirty = false;
         }
     }
+    if state.browser && state.shown_message != state.schematic.message {
+        // The browser shows load progress and errors; keep it current.
+        state.shown_message.clone_from(&state.schematic.message);
+        state.dirty_panel = true;
+    }
     if state.dirty_panel {
         // Rebuilding the panel is the heaviest work; give it a frame of its own so it never
         // shares a fuel allowance with drawing and HUD text.
@@ -393,10 +404,18 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
         }
     } else if !input::read_native_editing().unwrap_or(false) {
         if controls.keys_pressed.iter().any(|key| *key == state.gui_key) {
+            if state.browser {
+                // The ClickGui key always opens the module list, not a leftover browser.
+                state.browser = false;
+                state.dirty_panel = true;
+            }
             let result = panel::toggle();
             state.note("panel", result);
         }
         if !controls.panel_open && controls.gameplay {
+            if controls.keys_pressed.iter().any(|k| k == BROWSER_KEY) {
+                open_browser(state);
+            }
             for module in MODULES {
                 let key = &state.keys[module as usize];
                 if !key.is_empty() && controls.keys_pressed.iter().any(|k| k == key) {
@@ -411,7 +430,23 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
 }
 
 fn handle_event(state: &mut State, id: &str, value: f32) {
-    if id == "back" {
+    if id == "back" && state.browser {
+        state.browser = false;
+        state.page = Some(Module::Schematic);
+        state.dirty_panel = true;
+    } else if id == "br.open" {
+        open_browser(state);
+    } else if id == "br.up" {
+        state.schematic.open_folder(None);
+        state.dirty_panel = true;
+    } else if let Some(folder) = id
+        .strip_prefix("br.d.")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| state.schematic.folders.get(i).cloned())
+    {
+        state.schematic.open_folder(Some(&folder));
+        state.dirty_panel = true;
+    } else if id == "back" {
         state.page = None;
         state.dirty_panel = true;
     } else if id == "k.gui" {
@@ -443,6 +478,22 @@ fn handle_event(state: &mut State, id: &str, value: f32) {
         state.dirty_outputs = true;
         state.mark_settings();
     }
+}
+
+/// Opens the schematic file browser, like Litematica's load menu.
+const BROWSER_KEY: &str = "KeyM";
+
+/// Shows the schematic file browser in the panel, turning the module on so a load is drawn.
+fn open_browser(state: &mut State) {
+    if !state.enabled(Module::Schematic) {
+        state.toggle(Module::Schematic);
+    }
+    state.browser = true;
+    state.shown_message.clone_from(&state.schematic.message);
+    state.schematic.refresh_files();
+    state.dirty_panel = true;
+    let result = panel::open();
+    state.note("panel", result);
 }
 
 /// The schematic page's buttons: file choice, placement, turn and mirror.
@@ -500,6 +551,12 @@ fn schematic_action(state: &mut State, action: &str) {
                 s.load(&file);
             }
         }
+    }
+    if state.browser && action.starts_with("f.") {
+        // Like Litematica: pick a file and see it placed at your feet.
+        state.browser = false;
+        let result = panel::close();
+        state.note("panel", result);
     }
     state.dirty_panel = true;
     state.mark_settings();

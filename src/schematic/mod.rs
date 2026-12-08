@@ -144,7 +144,12 @@ impl Placed {
 }
 
 pub struct Schematic {
+    /// Schematic files in [`Self::dir`], as paths relative to the folder.
     pub files: Vec<String>,
+    /// Sub-folders of [`Self::dir`], as relative paths ending in `/`.
+    pub folders: Vec<String>,
+    /// The browsed sub-folder, empty or ending in `/`.
+    pub dir: String,
     pub placement: Placement,
     structure: Option<Structure>,
     placed: Option<Placed>,
@@ -167,6 +172,8 @@ impl Schematic {
     pub const fn new() -> Self {
         Self {
             files: Vec::new(),
+            folders: Vec::new(),
+            dir: String::new(),
             placement: Placement {
                 file: String::new(),
                 origin: (0, 0, 0),
@@ -187,22 +194,39 @@ impl Schematic {
 
     /// Re-reads the folder listing; a stock client refuses the path.
     pub fn refresh_files(&mut self) {
-        match assets::read(FOLDER) {
+        match assets::read(&format!("{FOLDER}{}", self.dir)) {
             Ok(bytes) => {
-                self.files = String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .filter(|name| name.ends_with(".mcstructure") || name.ends_with(".litematic"))
-                    .map(str::to_owned)
-                    .collect();
-                if self.files.is_empty() {
-                    self.message = Some("schematics 資料夾裡沒有 .mcstructure 或 .litematic".into());
+                let listing = String::from_utf8_lossy(&bytes);
+                let (folders, files) = split_listing(&listing);
+                self.folders = folders.into_iter().map(|f| format!("{}{f}", self.dir)).collect();
+                self.files = files.into_iter().map(|f| format!("{}{f}", self.dir)).collect();
+                if self.files.is_empty() && self.folders.is_empty() {
+                    self.message = Some("這個資料夾裡沒有 .mcstructure 或 .litematic".into());
                 }
+            }
+            Err(_) if !self.dir.is_empty() => {
+                // The folder went away: go back to the top.
+                self.dir.clear();
+                self.refresh_files();
             }
             Err(_) => {
                 self.files.clear();
+                self.folders.clear();
                 self.message = Some("讀不到 schematics 資料夾 (需要 HorionRS 分支客戶端)".into());
             }
         }
+    }
+
+    /// Browses into `folder` (a relative path ending in `/`), or up one level for `None`.
+    pub fn open_folder(&mut self, folder: Option<&str>) {
+        match folder {
+            Some(folder) => self.dir = folder.to_owned(),
+            None => {
+                let trimmed = self.dir.trim_end_matches('/');
+                self.dir = trimmed.rfind('/').map_or_else(String::new, |i| trimmed[..=i].to_owned());
+            }
+        }
+        self.refresh_files();
     }
 
     /// Starts loading `file`; the placement keeps its origin and turn.
@@ -1006,6 +1030,20 @@ fn compare(
     }
 }
 
+/// Splits a folder listing into sub-folders (`name/`) and schematic files, both sorted.
+fn split_listing(listing: &str) -> (Vec<&str>, Vec<&str>) {
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for name in listing.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        if name.ends_with('/') {
+            folders.push(name);
+        } else if name.ends_with(".mcstructure") || name.ends_with(".litematic") {
+            files.push(name);
+        }
+    }
+    (folders, files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1087,5 +1125,12 @@ mod tests {
         assert!(!wants(&p, 0, Some(1)));
         // A layer above the top shows the top.
         assert!(wants(&p, 2, Some(40)));
+    }
+
+    #[test]
+    fn splits_folders_from_schematics() {
+        let (folders, files) = split_listing("a.litematic\nbuilds/\nnotes.txt\nb.mcstructure\n");
+        assert_eq!(folders, ["builds/"]);
+        assert_eq!(files, ["a.litematic", "b.mcstructure"]);
     }
 }
