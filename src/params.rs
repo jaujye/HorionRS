@@ -75,9 +75,11 @@ pub enum P {
     SchemMaterials,
     SchemEasyPlace,
     SchemPrinter,
+    SchemHolo,
+    SchemHoloAlpha,
 }
 
-pub const COUNT: usize = P::SchemPrinter as usize + 1;
+pub const COUNT: usize = P::SchemHoloAlpha as usize + 1;
 
 const T: Kind = Kind::Toggle;
 const fn s(min: f32, max: f32, step: f32) -> Kind {
@@ -147,6 +149,8 @@ params! {
     SchemMaterials, Schematic, "schematic.materials", "HUD 材料清單", T, 1.0;
     SchemEasyPlace, Schematic, "schematic.easyplace", "Easy Place(準心對準投影時放置)", T, 0.0;
     SchemPrinter, Schematic, "schematic.printer", "Printer(按住右鍵自動放置)", T, 0.0;
+    SchemHolo, Schematic, "schematic.holo", "藍色全息層", T, 1.0;
+    SchemHoloAlpha, Schematic, "schematic.holoalpha", "全息層不透明度", s(0.05, 1.0, 0.05), 0.35;
 }
 
 /// Defaults in `P` order, for the const state initializer.

@@ -9,6 +9,7 @@
 pub mod model;
 mod build;
 mod convert;
+mod holo;
 mod nbt;
 
 use crate::{P, State};
@@ -30,6 +31,8 @@ const READ_CHUNK: u32 = 512 * 1024;
 const RESERVE: u64 = 250_000;
 /// Fuel a frame must still have to parse a whole file at once.
 const PARSE_FUEL: u64 = 600_000;
+/// Fuel a frame must still have to rebuild one hologram section.
+const HOLO_FUEL: u64 = 400_000;
 /// Frames a parse waits for [`PARSE_FUEL`] before trying anyway.
 const PARSE_PATIENCE: u32 = 30;
 /// Iterations between fuel checks, which are host calls themselves.
@@ -119,6 +122,8 @@ struct Placed {
     editing: bool,
     edits: Vec<api::BlockEdit>,
     verify: Verify,
+    /// The blue hologram over shown cells.
+    holo: holo::Holo,
 }
 
 #[derive(Default)]
@@ -334,6 +339,9 @@ impl Schematic {
     }
 
     fn unload_geometry(&mut self) {
+        if let Some(placed) = self.placed.as_mut() {
+            placed.holo.clear();
+        }
         if let Some(handle) = self.placed.as_mut().and_then(|p| p.geometry.take()) {
             let _ = api::remove(handle);
         }
@@ -403,6 +411,8 @@ pub fn frame(
     let outlines = state.flag(P::SchemWrong);
     let easy_place = state.flag(P::SchemEasyPlace);
     let printer = state.flag(P::SchemPrinter);
+    let holo = state.flag(P::SchemHolo);
+    let holo_alpha = state.value(P::SchemHoloAlpha);
     let clock = state.clock;
     let walls = state.flag(P::SchemWalls)
         && api::capabilities().contains(api::Permissions::RENDER_THROUGH_WALLS);
@@ -438,6 +448,12 @@ pub fn frame(
         verify_step(placed, s.placement.origin, feet, layer);
     }
     flush_edits(placed, layer);
+    if holo && placed.drawable && budget::remaining_fuel() > HOLO_FUEL {
+        let (size, shown) = (placed.size, &placed.shown);
+        placed
+            .holo
+            .step(size, |(x, y, z)| shown[((x * size.2 + z) * size.1 + y) as usize]);
+    }
     if gameplay && (easy_place || printer) && placed.drawable {
         s.builder.frame(build::Frame {
             placed,
@@ -461,6 +477,9 @@ pub fn frame(
                 position: origin,
             }),
         ));
+        if holo {
+            draws.extend(placed.holo.draws(dimension, origin, holo_alpha));
+        }
     }
     let _ = api::replace_frame_group("horionrs_schem", &draws);
 
@@ -783,6 +802,7 @@ fn new_placed(structure: &Structure, transform: Transform) -> Placed {
         editing: false,
         edits: Vec::new(),
         verify: Verify::default(),
+        holo: holo::Holo::default(),
     }
 }
 
@@ -830,6 +850,7 @@ fn upload(s: &mut Schematic, words: Vec<u32>) {
     match api::create_geometry(&spec) {
         Ok(handle) => {
             placed.geometry = Some(handle);
+            placed.holo.reset(holo::section_count(placed.size));
             placed.drawable = false;
             placed.editing = true;
             placed.edits.clear();
@@ -884,6 +905,8 @@ fn set_status(placed: &mut Placed, index: usize, status: Status, layer: Option<i
     if show != placed.shown[index] {
         placed.shown[index] = show;
         let (x, y, z) = placed.position(index);
+        let size = placed.size;
+        placed.holo.mark(size, (x, y, z));
         placed.edits.push(api::BlockEdit {
             position: (x as u32, y as u32, z as u32),
             cell: api::BlockCell {
@@ -1117,6 +1140,7 @@ mod tests {
             editing: false,
             edits: Vec::new(),
             verify: Verify::default(),
+            holo: holo::Holo::default(),
         }
     }
 
