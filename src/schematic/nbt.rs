@@ -96,7 +96,6 @@ impl Source<'_> {
     }
 
     /// Long `index` of a lazy long array; `.litematic` block states are packed in these.
-    #[allow(dead_code)]
     pub fn long(&self, tag: &Tag, index: usize) -> Option<i64> {
         match tag {
             Tag::Longs { offset, count } if index < *count => {

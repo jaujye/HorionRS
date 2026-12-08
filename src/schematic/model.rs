@@ -34,9 +34,27 @@ impl Block {
 pub struct Structure {
     bytes: Vec<u8>,
     order: Order,
-    indices: Tag,
+    cells: Cells,
     pub size: (i32, i32, i32),
     pub palette: Vec<Block>,
+}
+
+/// Where the block indices live in `bytes`.
+enum Cells {
+    /// `.mcstructure`: one integer per cell, in this structure's own order.
+    Indices(Tag),
+    /// `.litematic`: bit-packed regions inside the overall bounds; later regions win.
+    Regions(Vec<Region>),
+}
+
+/// One Litematica region, already placed inside the overall bounds.
+struct Region {
+    min: (i32, i32, i32),
+    size: (i32, i32, i32),
+    bits: u32,
+    states: Tag,
+    /// Region palette index to structure palette index.
+    palette: Vec<u16>,
 }
 
 impl Structure {
@@ -51,11 +69,177 @@ impl Structure {
             bytes: &self.bytes,
             order: self.order,
         };
-        match source.int(&self.indices, index) {
-            Some(value) if (0..self.palette.len() as i32).contains(&value) => value as u16,
-            _ => VOID,
+        match &self.cells {
+            Cells::Indices(indices) => match source.int(indices, index) {
+                Some(value) if (0..self.palette.len() as i32).contains(&value) => value as u16,
+                _ => VOID,
+            },
+            Cells::Regions(regions) => {
+                let (sy, sz) = (self.size.1, self.size.2);
+                let i = index as i32;
+                let (x, y, z) = (i / (sy * sz), (i / sz) % sy, i % sz);
+                regions
+                    .iter()
+                    .rev()
+                    .find_map(|region| region_cell(&source, region, (x, y, z)))
+                    .unwrap_or(VOID)
+            }
         }
     }
+}
+
+/// The structure palette index a region holds at an overall position, if it covers it.
+fn region_cell(source: &Source, region: &Region, (x, y, z): (i32, i32, i32)) -> Option<u16> {
+    let (lx, ly, lz) = (x - region.min.0, y - region.min.1, z - region.min.2);
+    let (sx, sy, sz) = region.size;
+    if !(0..sx).contains(&lx) || !(0..sy).contains(&ly) || !(0..sz).contains(&lz) {
+        return None;
+    }
+    // Litematica order: y, then z, then x fastest; entries may straddle two longs.
+    let index = ((ly * sz + lz) * sx + lx) as u64;
+    let bits = u64::from(region.bits);
+    let start = index * bits;
+    let word = (start / 64) as usize;
+    let offset = start % 64;
+    let low = source.long(&region.states, word)? as u64 >> offset;
+    let value = if offset + bits > 64 {
+        let high = source.long(&region.states, word + 1)? as u64;
+        low | (high << (64 - offset))
+    } else {
+        low
+    };
+    let entry = (value & ((1 << bits) - 1)) as usize;
+    Some(region.palette.get(entry).copied().unwrap_or(VOID))
+}
+
+/// Parses a Java `.litematic` file (gzip, big-endian NBT), converting blocks to Bedrock.
+pub fn parse_litematic(compressed: &[u8]) -> Result<Structure, String> {
+    let bytes = gunzip(compressed)?;
+    let root = nbt::parse(&bytes, Order::Big)?;
+    let Some(Tag::Compound(regions)) = root.get("Regions") else {
+        return Err("缺少 Regions".into());
+    };
+    let vector = |tag: Option<&Tag>| -> Result<(i32, i32, i32), String> {
+        let tag = tag.ok_or("缺少座標")?;
+        let axis = |name| tag.get(name).and_then(Tag::as_i64).map(|v| v as i32);
+        Ok((axis("x").ok_or("座標錯誤")?, axis("y").ok_or("座標錯誤")?, axis("z").ok_or("座標錯誤")?))
+    };
+    let mut palette: Vec<Block> = Vec::new();
+    let mut placed = Vec::new();
+    for (_, region) in regions {
+        let position = vector(region.get("Position"))?;
+        let size = vector(region.get("Size"))?;
+        // A negative size extends the region backwards from its position.
+        let corner = |p: i32, s: i32| if s < 0 { p + s + 1 } else { p };
+        let min = (corner(position.0, size.0), corner(position.1, size.1), corner(position.2, size.2));
+        let size = (size.0.abs(), size.1.abs(), size.2.abs());
+        if size.0 == 0 || size.1 == 0 || size.2 == 0 {
+            continue;
+        }
+        let entries = region
+            .get("BlockStatePalette")
+            .and_then(Tag::as_list)
+            .ok_or("缺少 BlockStatePalette")?;
+        let mut map = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = entry.get("Name").and_then(Tag::as_str).ok_or("方塊缺少名稱")?;
+            let properties: Vec<(String, String)> = match entry.get("Properties") {
+                Some(Tag::Compound(items)) => items
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let block = super::convert::java_to_bedrock(name, &properties);
+            let index = match palette.iter().position(|b| *b == block) {
+                Some(index) => index,
+                None => {
+                    palette.push(block);
+                    palette.len() - 1
+                }
+            };
+            if index >= VOID as usize {
+                return Err("調色盤太大".into());
+            }
+            map.push(index as u16);
+        }
+        let bits = (usize::BITS - entries.len().saturating_sub(1).leading_zeros()).max(2);
+        let states = region.get("BlockStates").cloned().ok_or("缺少 BlockStates")?;
+        let cells = (size.0 as u64) * (size.1 as u64) * (size.2 as u64);
+        if (nbt::len(&states) as u64) * 64 < cells * u64::from(bits) {
+            return Err("BlockStates 長度不足".into());
+        }
+        placed.push(Region {
+            min,
+            size,
+            bits,
+            states,
+            palette: map,
+        });
+    }
+    if placed.is_empty() {
+        return Err("沒有任何區域".into());
+    }
+    let low = |f: fn(&Region) -> i32| placed.iter().map(f).min().unwrap_or(0);
+    let high = |f: fn(&Region) -> i32| placed.iter().map(f).max().unwrap_or(0);
+    let origin = (low(|r| r.min.0), low(|r| r.min.1), low(|r| r.min.2));
+    let end = (
+        high(|r| r.min.0 + r.size.0),
+        high(|r| r.min.1 + r.size.1),
+        high(|r| r.min.2 + r.size.2),
+    );
+    let size = (end.0 - origin.0, end.1 - origin.1, end.2 - origin.2);
+    check_size(size)?;
+    for region in &mut placed {
+        region.min = (region.min.0 - origin.0, region.min.1 - origin.1, region.min.2 - origin.2);
+    }
+    Ok(Structure {
+        bytes,
+        order: Order::Big,
+        cells: Cells::Regions(placed),
+        size,
+        palette,
+    })
+}
+
+/// Largest decompressed file accepted, so a hostile archive cannot exhaust guest memory.
+const MAX_INFLATED: usize = 8 * 1024 * 1024;
+
+/// Strips a gzip header and inflates the deflate stream.
+fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
+        return Err("不是 gzip 檔案".into());
+    }
+    let flags = data[3];
+    let mut at = 10;
+    if flags & 4 != 0 {
+        let extra = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+        at += 2 + extra;
+    }
+    for flag in [8, 16] {
+        if flags & flag != 0 {
+            at += data.get(at..).ok_or("gzip 標頭錯誤")?.iter().position(|b| *b == 0).ok_or("gzip 標頭錯誤")? + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        at += 2;
+    }
+    let body = data.get(at..data.len() - 8).ok_or("gzip 標頭錯誤")?;
+    miniz_oxide::inflate::decompress_to_vec_with_limit(body, MAX_INFLATED)
+        .map_err(|_| "解壓縮失敗或檔案太大".to_owned())
+}
+
+fn check_size((x, y, z): (i32, i32, i32)) -> Result<(), String> {
+    for side in [x, y, z] {
+        if !(1..=MAX_SIDE).contains(&side) {
+            return Err(format!("尺寸 {side} 超出 1..{MAX_SIDE}"));
+        }
+    }
+    let volume = (x * y * z) as usize;
+    if volume > MAX_VOLUME {
+        return Err(format!("體積 {volume} 超過上限 {MAX_VOLUME}"));
+    }
+    Ok(())
 }
 
 /// Parses a Bedrock `.mcstructure` file; block indices stay undecoded.
@@ -106,7 +290,7 @@ pub fn parse_mcstructure(bytes: Vec<u8>) -> Result<Structure, String> {
     Ok(Structure {
         bytes,
         order: Order::Little,
-        indices,
+        cells: Cells::Indices(indices),
         size,
         palette,
     })
@@ -129,14 +313,15 @@ fn states_json(states: Option<&Tag>) -> String {
     Value::Object(map).to_string()
 }
 
-/// Re-serialises a state object so two descriptions compare equal when their contents do.
-/// Accepts both `{"k":{"type":..,"value":v}}` and bare `{"k":v}`; values compare as text.
-pub fn normalize_states(states: &str) -> String {
+/// State values as text by key, so descriptions compare by content.
+pub type States = std::collections::BTreeMap<String, String>;
+
+/// Flattens a state object. Accepts both `{"k":{"type":..,"value":v}}` and bare `{"k":v}`.
+pub fn normalize_states(states: &str) -> States {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(states) else {
-        return states.to_owned();
+        return States::new();
     };
-    let flat: Map<String, Value> = map
-        .into_iter()
+    map.into_iter()
         .map(|(key, value)| {
             let value = value.get("value").cloned().unwrap_or(value);
             let text = match value {
@@ -144,10 +329,17 @@ pub fn normalize_states(states: &str) -> String {
                 Value::String(s) => s,
                 other => other.to_string(),
             };
-            (key, Value::String(text))
+            (key, text)
         })
-        .collect();
-    Value::Object(flat).to_string()
+        .collect()
+}
+
+/// Whether a placed block agrees with what a schematic asks for: every expected key the block
+/// has matches. Keys the block lacks are skipped, as the client skips them when drawing.
+pub fn agrees(expected: &States, actual: &States) -> bool {
+    expected
+        .iter()
+        .all(|(key, value)| actual.get(key).is_none_or(|have| have == value))
 }
 
 /// Rotation (quarter turns clockwise seen from above) and an X mirror applied first.
@@ -313,6 +505,141 @@ mod tests {
             structure.palette[1].states,
             r#"{"upside_down_bit":{"type":"byte","value":0},"weirdo_direction":{"type":"int","value":0}}"#
         );
+    }
+
+    /// Big-endian NBT pieces for a `.litematic` fixture.
+    #[derive(Default)]
+    struct Big(Vec<u8>);
+
+    impl Big {
+        fn name(&mut self, kind: u8, name: &str) {
+            self.0.push(kind);
+            self.str(name);
+        }
+        fn str(&mut self, text: &str) {
+            self.0.extend((text.len() as u16).to_be_bytes());
+            self.0.extend(text.as_bytes());
+        }
+        fn int(&mut self, name: &str, value: i32) {
+            self.name(3, name);
+            self.0.extend(value.to_be_bytes());
+        }
+        fn vector(&mut self, name: &str, (x, y, z): (i32, i32, i32)) {
+            self.name(10, name);
+            self.int("x", x);
+            self.int("y", y);
+            self.int("z", z);
+            self.0.push(0);
+        }
+        /// A region whose cells, in Litematica order, take `values` from `palette`.
+        fn region(&mut self, name: &str, position: (i32, i32, i32), size: (i32, i32, i32), palette: &[(&str, &[(&str, &str)])], values: &[u64]) {
+            self.name(10, name);
+            self.vector("Position", position);
+            self.vector("Size", size);
+            self.name(9, "BlockStatePalette");
+            self.0.push(10);
+            self.0.extend((palette.len() as i32).to_be_bytes());
+            for (block, properties) in palette {
+                self.name(8, "Name");
+                self.str(block);
+                if !properties.is_empty() {
+                    self.name(10, "Properties");
+                    for (k, v) in *properties {
+                        self.name(8, k);
+                        self.str(v);
+                    }
+                    self.0.push(0);
+                }
+                self.0.push(0);
+            }
+            let bits = (u64::BITS - (palette.len() as u64 - 1).leading_zeros()).max(2) as u64;
+            let mut longs = vec![0u64; (values.len() as u64 * bits).div_ceil(64) as usize];
+            for (i, value) in values.iter().enumerate() {
+                let start = i as u64 * bits;
+                let (word, offset) = ((start / 64) as usize, start % 64);
+                longs[word] |= value << offset;
+                if offset + bits > 64 {
+                    longs[word + 1] |= value >> (64 - offset);
+                }
+            }
+            self.name(12, "BlockStates");
+            self.0.extend((longs.len() as i32).to_be_bytes());
+            for long in longs {
+                self.0.extend(long.to_be_bytes());
+            }
+            self.0.push(0);
+        }
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        out.extend(miniz_oxide::deflate::compress_to_vec(data, 6));
+        out.extend([0; 8]);
+        out
+    }
+
+    #[test]
+    fn parses_a_litematic_with_two_regions() {
+        let mut b = Big::default();
+        b.name(10, "");
+        b.name(10, "Regions");
+        // 3x1x1 along X: air, stone, stairs facing south.
+        let stairs: &[(&str, &str)] = &[("facing", "south"), ("half", "bottom")];
+        b.region(
+            "a",
+            (0, 0, 0),
+            (3, 1, 1),
+            &[("minecraft:air", &[]), ("minecraft:stone", &[]), ("minecraft:oak_stairs", stairs)],
+            &[0, 1, 2],
+        );
+        // A negative size: one cell at z = -1 .. 0 => covers z -1 and 0 at x = 0, y = 1.
+        // Five palette entries make 3-bit entries; 30 cells make entries straddle a long.
+        let palette: Vec<(&str, &[(&str, &str)])> = vec![
+            ("minecraft:air", &[]),
+            ("minecraft:cobweb", &[]),
+            ("minecraft:dirt", &[]),
+            ("minecraft:oak_log", &[("axis", "z")]),
+            ("minecraft:glass", &[]),
+        ];
+        b.region("b", (0, 1, 0), (1, 1, -2), &palette, &[3, 1]);
+        b.0.push(0); // Regions
+        b.0.push(0); // root
+        let structure = parse_litematic(&gzip(&b.0)).unwrap();
+        // Bounds: x 0..3, y 0..2, z -1..1.
+        assert_eq!(structure.size, (3, 2, 2));
+        let at = |x: i32, y: i32, z: i32| {
+            let p = structure.cell(((x * 2 + y) * 2 + z) as usize);
+            (p != VOID).then(|| structure.palette[p as usize].clone())
+        };
+        assert_eq!(at(1, 0, 1).unwrap().name, "minecraft:stone");
+        let stairs = at(2, 0, 1).unwrap();
+        assert_eq!(stairs.name, "minecraft:oak_stairs");
+        assert!(stairs.states.contains(r#""weirdo_direction":{"type":"int","value":2}"#));
+        assert!(at(0, 0, 1).unwrap().is_air());
+        assert_eq!(at(0, 1, 0).unwrap().name, "minecraft:oak_log");
+        assert_eq!(at(0, 1, 1).unwrap().name, "minecraft:web");
+        assert!(at(2, 1, 0).is_none());
+
+        // Bit packing across long boundaries.
+        let values: Vec<u64> = (0..30).map(|i| i % 5).collect();
+        let mut b = Big::default();
+        b.name(10, "");
+        b.name(10, "Regions");
+        b.region("c", (0, 0, 0), (30, 1, 1), &palette, &values);
+        b.0.push(0);
+        b.0.push(0);
+        let structure = parse_litematic(&gzip(&b.0)).unwrap();
+        for x in 0..30 {
+            let block = &structure.palette[structure.cell(x * 1 * 1) as usize];
+            assert_eq!(block, &super::super::convert::java_to_bedrock(palette[x % 5].0, &palette[x % 5].1.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>()));
+        }
+    }
+
+    #[test]
+    fn states_agree_on_shared_keys_only() {
+        let expected = normalize_states(r#"{"a":{"type":"int","value":1},"gone":{"type":"int","value":3}}"#);
+        assert!(agrees(&expected, &normalize_states(r#"{"a":{"type":"int","value":1},"b":"x"}"#)));
+        assert!(!agrees(&expected, &normalize_states(r#"{"a":{"type":"int","value":2}}"#)));
     }
 
     #[test]

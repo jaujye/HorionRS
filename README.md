@@ -24,7 +24,7 @@
 | 自動疾跑 AutoSprint | 自動疾跑 | — | `movement` |
 | 自動潛行 AutoSneak | 自動潛行 | — | `movement` |
 | 連跳 Bhop | 移動中落地即跳 | 保持疾跑 | `movement` |
-| 投影 Schematic | Litematica 風格建築投影（見下方） | 比對世界、錯誤標示、單層顯示、材料清單 | `world_draw`、`render_material`、`terrain`、`hud` |
+| 投影 Schematic | Litematica 風格建築投影，支援 `.mcstructure`、`.litematic`（見下方） | 比對世界、錯誤標示、單層顯示、材料清單 | `world_draw`、`render_material`、`terrain`、`hud` |
 | 噴射背包 Jetpack | 沿視線方向飛行 | 速度（每 tick 0.1–2 格） | 需要客戶端 fork |
 
 ### ClickGui
@@ -77,7 +77,7 @@ mod 載入時由 mod 的按鍵（預設 F）控制，客戶端自己的 F 鍵會
 
 ## 投影 (Schematic)
 
-讀取 mod 旁邊 `schematics` 資料夾裡的基岩版 `.mcstructure`（結構方塊或 `/structure save` 匯出的檔案）。資料夾在第一次載入 mod 時自動建立。
+讀取 mod 旁邊 `schematics` 資料夾裡的基岩版 `.mcstructure`（結構方塊或 `/structure save` 匯出的檔案），以及 Java 版 Litematica 的 `.litematic`（多區域會合併）。資料夾在第一次載入 mod 時自動建立。
 
 - ClickGui → 投影 → `>` 打開設定頁，點檔名載入，投影會放在你腳下（結構的最小角落）。
 - `X± Y± Z±` 移動一格，`放在腳下` 重新定位，`旋轉`、`鏡像 X` 改變方向。位置與檔案存在設定檔裡。
@@ -86,6 +86,8 @@ mod 載入時由 mod 的按鍵（預設 F）控制，客戶端自己的 F 鍵會
 - 比對一次讀取 16×16×16 格，只比對你 128 格內的區域，大型投影要走近才會更新。
 
 **限制**：體積上限 524,288 格、每邊 384 格；旋轉時只轉換常見的方向狀態（`facing_direction`、`weirdo_direction`、`direction`、`minecraft:cardinal_direction`、`pillar_axis`），其他方塊保持原方向。
+
+`.litematic` 的 Java 方塊會轉成基岩版：常見的改名（例如 `cobweb` → `web`）、點亮狀態、半磚、樓梯、原木軸向、門、活板門、按鈕、鐵軌、紅石元件的方向與狀態都有對應。沒對應到的屬性用該方塊的預設狀態。客戶端只比對方塊實際有的狀態，所以轉換後多出的鍵不影響顯示。
 
 讀取資料夾需要 [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/horionrs) 的 `horionrs` 分支：它讓 `assets` 介面讀取 `schematics/` 底下的檔案（唯讀、不能跳出資料夾）。原版客戶端會在 HUD 顯示「讀不到 schematics 資料夾」。
 

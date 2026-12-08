@@ -7,6 +7,7 @@
 //! stops when the frame's fuel runs low.
 
 pub mod model;
+mod convert;
 mod nbt;
 
 use crate::{P, State};
@@ -92,7 +93,7 @@ enum Job {
 struct Placed {
     size: (i32, i32, i32),
     palette: Vec<Block>,
-    normalized: Vec<String>,
+    normalized: Vec<model::States>,
     cells: Vec<u16>,
     status: Vec<Status>,
     shown: Vec<bool>,
@@ -174,11 +175,11 @@ impl Schematic {
             Ok(bytes) => {
                 self.files = String::from_utf8_lossy(&bytes)
                     .lines()
-                    .filter(|name| name.ends_with(".mcstructure"))
+                    .filter(|name| name.ends_with(".mcstructure") || name.ends_with(".litematic"))
                     .map(str::to_owned)
                     .collect();
                 if self.files.is_empty() {
-                    self.message = Some("schematics 資料夾裡沒有 .mcstructure".into());
+                    self.message = Some("schematics 資料夾裡沒有 .mcstructure 或 .litematic".into());
                 }
             }
             Err(_) => {
@@ -493,7 +494,12 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
                             return;
                         }
                         let bytes = std::mem::take(bytes);
-                        match model::parse_mcstructure(bytes) {
+                        let parsed = if s.placement.file.ends_with(".litematic") {
+                            model::parse_litematic(&bytes)
+                        } else {
+                            model::parse_mcstructure(bytes)
+                        };
+                        match parsed {
                             Ok(structure) => {
                                 let (x, y, z) = structure.size;
                                 s.message = Some(format!("{x}×{y}×{z}，建立中…"));
@@ -822,7 +828,7 @@ fn compare(
     let cells = (size.0 * size.1 * size.2) as usize;
     // What each (expected palette, actual region palette) pair means, computed once.
     let mut verdicts: HashMap<(u16, u16), Status> = HashMap::new();
-    let actual: Vec<(Option<String>, String)> = region
+    let actual: Vec<(Option<String>, model::States)> = region
         .palette
         .iter()
         .map(|state| {
@@ -859,12 +865,12 @@ fn compare(
             *verdicts.entry((expected, slot)).or_insert_with(|| {
                 let (name, states) = actual
                     .get(slot as usize)
-                    .map_or((None, ""), |(n, s)| (n.as_deref(), s.as_str()));
+                    .map_or((None, None), |(n, s)| (n.as_deref(), Some(s)));
                 let want = &placed.palette[expected as usize];
                 if empty(name) {
                     Status::Missing
                 } else if name == Some(want.name.as_str()) {
-                    if *states == placed.normalized[expected as usize] {
+                    if states.is_none_or(|s| model::agrees(&placed.normalized[expected as usize], s)) {
                         Status::Correct
                     } else {
                         Status::WrongState
@@ -890,7 +896,7 @@ mod tests {
                 name: "minecraft:stone".into(),
                 states: "{}".into(),
             }],
-            normalized: vec!["{}".into()],
+            normalized: vec![model::States::new()],
             cells: vec![0; volume],
             status: vec![Status::Unknown; volume],
             shown: vec![true; volume],
