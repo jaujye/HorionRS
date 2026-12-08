@@ -7,6 +7,7 @@
 //! stops when the frame's fuel runs low.
 
 pub mod model;
+mod build;
 mod convert;
 mod nbt;
 
@@ -14,7 +15,7 @@ use crate::{P, State};
 use model::{Block, Structure, Transform, VOID};
 use mod_api::{
     bindings::cinnabar::{
-        extension::{budget, terrain},
+        extension::{budget, events, terrain},
         world_draw::assets,
     },
     drawing::{api, instance},
@@ -45,6 +46,8 @@ const GHOST_SKY: u32 = 15;
 const RED: (f32, f32, f32, f32) = (1.0, 0.1, 0.1, 1.0);
 const ORANGE: (f32, f32, f32, f32) = (1.0, 0.6, 0.0, 1.0);
 const FRAME: (f32, f32, f32, f32) = (0.6, 0.8, 1.0, 0.8);
+/// The client fork saves the area this cue names; see `horion_save.rs` there.
+const SAVE_CUE: &str = "horionrs.save";
 
 /// What verification learned about one placed cell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,6 +121,8 @@ struct Verify {
     active: Option<usize>,
     /// A changed region being compared, with the next cell to compare.
     region: Option<(usize, terrain::Region, usize)>,
+    /// Every other pick reads the section the player stands in, so nearby building shows soon.
+    near_turn: bool,
 }
 
 impl Placed {
@@ -147,8 +152,15 @@ pub struct Schematic {
     /// The single-layer filter the uploaded grid was built with.
     built_layer: Option<i32>,
     cube: Option<api::Handle>,
+    builder: build::Builder,
     /// Progress or the last error, for the HUD.
     pub message: Option<String>,
+    /// Corners of the area to save, inclusive.
+    pub corners: [Option<(i32, i32, i32)>; 2],
+    /// A save cue to send on the next frame.
+    save: Option<[f32; 8]>,
+    /// Clock time at which the file list is read again after a save.
+    refresh_at: Option<f32>,
 }
 
 impl Schematic {
@@ -165,7 +177,11 @@ impl Schematic {
             job: Job::Idle,
             built_layer: None,
             cube: None,
+            builder: build::Builder::new(),
             message: None,
+            corners: [None, None],
+            save: None,
+            refresh_at: None,
         }
     }
 
@@ -292,6 +308,12 @@ impl Schematic {
         if let Some(message) = &self.message {
             lines.push(format!("投影: {message}"));
         }
+        if let Some(hint) = &self.builder.hint {
+            lines.push(format!("放置: {hint}"));
+        }
+        if let Some(((x, y, z), (sx, sy, sz))) = self.selection() {
+            lines.push(format!("選取 @{x},{y},{z}  {sx}×{sy}×{sz}"));
+        }
         let Some(placed) = &self.placed else {
             return lines;
         };
@@ -332,10 +354,19 @@ fn fuel_low() -> bool {
 }
 
 /// Runs the schematic's jobs, verification and drawing for one frame.
-pub fn frame(state: &mut State, dimension: i32, feet: (f32, f32, f32), gameplay: bool) {
+pub fn frame(
+    state: &mut State,
+    dimension: i32,
+    feet: (f32, f32, f32),
+    gameplay: bool,
+    keys_held: &[String],
+) {
     let layer = state.flag(P::SchemLayer).then(|| state.value(P::SchemLayerY) as i32);
     let verify = state.flag(P::SchemVerify);
     let outlines = state.flag(P::SchemWrong);
+    let easy_place = state.flag(P::SchemEasyPlace);
+    let printer = state.flag(P::SchemPrinter);
+    let clock = state.clock;
     let walls = state.flag(P::SchemWalls)
         && api::capabilities().contains(api::Permissions::RENDER_THROUGH_WALLS);
     let s = &mut state.schematic;
@@ -348,6 +379,7 @@ pub fn frame(state: &mut State, dimension: i32, feet: (f32, f32, f32), gameplay:
     }
 
     run_job(s, layer);
+    selection_frame(s, dimension, clock);
     let Some(placed) = s.placed.as_mut() else {
         return;
     };
@@ -369,6 +401,18 @@ pub fn frame(state: &mut State, dimension: i32, feet: (f32, f32, f32), gameplay:
         verify_step(placed, s.placement.origin, feet, layer);
     }
     flush_edits(placed, layer);
+    if gameplay && (easy_place || printer) && placed.drawable {
+        s.builder.frame(build::Frame {
+            placed,
+            origin: s.placement.origin,
+            easy_place,
+            printer,
+            use_held: build::use_held(keys_held),
+            clock,
+        });
+    } else {
+        s.builder.hint = None;
+    }
 
     let origin = s.placement.origin;
     let mut draws = Vec::new();
@@ -415,6 +459,70 @@ pub fn frame(state: &mut State, dimension: i32, feet: (f32, f32, f32), gameplay:
         }
     }
     let _ = api::replace_frame_group("horionrs_schem_lines", &lines);
+}
+
+/// Seconds the client gets to write a save before the file list is read again.
+const SAVE_SETTLE: f32 = 1.5;
+const SELECTION: (f32, f32, f32, f32) = (1.0, 0.85, 0.2, 1.0);
+
+impl Schematic {
+    /// The selected area as minimum corner and size, once both corners are set.
+    pub fn selection(&self) -> Option<((i32, i32, i32), (i32, i32, i32))> {
+        let [Some(a), Some(b)] = self.corners else {
+            return None;
+        };
+        let min = (a.0.min(b.0), a.1.min(b.1), a.2.min(b.2));
+        let size = ((a.0 - b.0).abs() + 1, (a.1 - b.1).abs() + 1, (a.2 - b.2).abs() + 1);
+        Some((min, size))
+    }
+
+    /// Asks the client to save the selected area into the schematic folder.
+    pub fn request_save(&mut self) {
+        let Some((min, size)) = self.selection() else {
+            self.message = Some("請先設定兩個角落".into());
+            return;
+        };
+        let cells = i64::from(size.0) * i64::from(size.1) * i64::from(size.2);
+        if [size.0, size.1, size.2].iter().any(|s| *s > model::MAX_SIDE) || cells > model::MAX_VOLUME as i64 {
+            self.message = Some(format!("範圍太大 ({cells} 格)"));
+            return;
+        }
+        let split = |v: i32| (v.div_euclid(65536) as f32, v.rem_euclid(65536) as f32);
+        let (xh, xl) = split(min.0);
+        let (zh, zl) = split(min.2);
+        self.save = Some([xh, xl, min.1 as f32, zh, zl, size.0 as f32, size.1 as f32, size.2 as f32]);
+        self.message = Some("儲存中…".into());
+    }
+}
+
+/// Sends a pending save, re-reads the file list after one, and outlines the selection.
+fn selection_frame(s: &mut Schematic, dimension: i32, clock: f32) {
+    if let Some(save) = s.save.take() {
+        let _ = events::emit(SAVE_CUE, &save);
+        s.refresh_at = Some(clock + SAVE_SETTLE);
+    }
+    if s.refresh_at.is_some_and(|at| clock >= at) {
+        s.refresh_at = None;
+        s.refresh_files();
+        s.message = None;
+    }
+    if s.cube.is_none() {
+        s.cube = api::create_geometry(&cube_spec()).ok();
+    }
+    let mut draws = Vec::new();
+    if let Some(cube) = s.cube {
+        for corner in s.corners.iter().flatten() {
+            draws.push(outline(cube, dimension, *corner, (0, 0, 0), (1, 1, 1), SELECTION, false, 0.02));
+        }
+        if let Some((min, size)) = s.selection()
+            && size.0 <= 64
+            && size.1 <= 64
+            && size.2 <= 64
+        {
+            draws.push(outline(cube, dimension, min, (0, 0, 0), size, SELECTION, false, 0.01));
+        }
+    }
+    let _ = api::replace_frame_group("horionrs_schem_select", &draws);
 }
 
 /// An outline box around `cells` blocks starting at `origin + cell`, grown by `inset`.
@@ -750,15 +858,29 @@ fn verify_step(placed: &mut Placed, origin: (i32, i32, i32), feet: (f32, f32, f3
     let section = match placed.verify.active {
         Some(section) => section,
         None => {
-            // Round-robin over the sections in reach.
+            // Alternate the player's own section with a round-robin over those in reach.
+            placed.verify.near_turn = !placed.verify.near_turn;
+            let local = (feet.0 - origin.0, feet.1 - origin.1, feet.2 - origin.2);
+            let own = ((0..full.0).contains(&local.0)
+                && (0..full.1).contains(&local.1)
+                && (0..full.2).contains(&local.2))
+            .then(|| {
+                let s = (local.0 / SECTION, local.1 / SECTION, local.2 / SECTION);
+                ((s.0 * ny + s.1) * nz + s.2) as usize
+            })
+            .filter(|_| placed.verify.near_turn);
             let start = placed.verify.cursor;
-            let found = (0..count)
-                .map(|k| (start + k) % count)
-                .find(|&s| in_range(bounds(s)));
+            let found = own.or_else(|| {
+                (0..count)
+                    .map(|k| (start + k) % count)
+                    .find(|&s| in_range(bounds(s)))
+            });
             let Some(section) = found else {
                 return;
             };
-            placed.verify.cursor = (section + 1) % count;
+            if own != Some(section) {
+                placed.verify.cursor = (section + 1) % count;
+            }
             placed.verify.active = Some(section);
             section
         }
@@ -939,6 +1061,23 @@ mod tests {
         assert_eq!(p.counts[Status::Correct as usize], 1);
         assert_eq!(p.counts[Status::Missing as usize], 1);
         assert_eq!(p.counts[Status::Unknown as usize], 0);
+    }
+
+    #[test]
+    fn selection_orders_corners_and_encodes_the_save_cue() {
+        let mut s = Schematic::new();
+        s.request_save();
+        assert!(s.save.is_none());
+        s.corners = [Some((-70_000, 5, 3)), Some((-69_998, 2, 3))];
+        assert_eq!(s.selection(), Some(((-70_000, 2, 3), (3, 4, 1))));
+        s.request_save();
+        let cue = s.save.unwrap();
+        assert_eq!(f64::from(cue[0]) * 65536.0 + f64::from(cue[1]), -70_000.0);
+        assert_eq!(&cue[2..], &[2.0, 0.0, 3.0, 3.0, 4.0, 1.0]);
+        s.corners = [Some((0, 0, 0)), Some((400, 0, 0))];
+        s.save = None;
+        s.request_save();
+        assert!(s.save.is_none());
     }
 
     #[test]

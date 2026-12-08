@@ -73,9 +73,11 @@ pub enum P {
     SchemLayer,
     SchemLayerY,
     SchemMaterials,
+    SchemEasyPlace,
+    SchemPrinter,
 }
 
-pub const COUNT: usize = P::SchemMaterials as usize + 1;
+pub const COUNT: usize = P::SchemPrinter as usize + 1;
 
 const T: Kind = Kind::Toggle;
 const fn s(min: f32, max: f32, step: f32) -> Kind {
@@ -143,6 +145,8 @@ params! {
     SchemLayer, Schematic, "schematic.layer", "只顯示單層", T, 0.0;
     SchemLayerY, Schematic, "schematic.layery", "顯示層(相對高度)", s(0.0, 383.0, 1.0), 0.0;
     SchemMaterials, Schematic, "schematic.materials", "HUD 材料清單", T, 1.0;
+    SchemEasyPlace, Schematic, "schematic.easyplace", "Easy Place(準心對準投影時放置)", T, 0.0;
+    SchemPrinter, Schematic, "schematic.printer", "Printer(按住右鍵自動放置)", T, 0.0;
 }
 
 /// Defaults in `P` order, for the const state initializer.

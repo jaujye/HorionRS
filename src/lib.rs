@@ -361,7 +361,8 @@ fn frame(state: &mut State) {
         draw::world(state, world, gameplay_frame.as_ref(), &actors, local);
     }
     if let Some(world) = world.as_ref().filter(|_| state.enabled(Module::Schematic)) {
-        schematic::frame(state, world.dimension, world.position, gameplay_frame.is_some());
+        let held = controls.as_ref().map_or(&[][..], |c| c.keys_held.as_slice());
+        schematic::frame(state, world.dimension, world.position, gameplay_frame.is_some(), held);
     }
     movement(state, gameplay_frame.is_some());
 
@@ -456,6 +457,12 @@ fn schematic_action(state: &mut State, action: &str) {
     let mut transform = s.placement.transform;
     match action {
         "refresh" => s.refresh_files(),
+        "c1" | "c2" => {
+            if let Some(feet) = feet() {
+                s.corners[usize::from(action == "c2")] = Some(feet);
+            }
+        }
+        "save" => s.request_save(),
         "unload" => s.unload(),
         "here" => {
             if let Some(feet) = feet() {

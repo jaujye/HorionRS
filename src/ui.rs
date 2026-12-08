@@ -483,6 +483,10 @@ fn schematic_controls(state: &State, b: &mut Builder, mut y: i32) -> i32 {
     );
     let mirror = if transform.mirror { ON } else { KEY_FILL };
     b.plain_button("sc.mir", "鏡像 X", 10 + (half + GAP) as i32, y, half, mirror);
+    y += ROW as i32;
+    b.plain_button("sc.c1", "角落 1 (腳下)", thirds(0), y, third, KEY_FILL);
+    b.plain_button("sc.c2", "角落 2 (腳下)", thirds(1), y, third, KEY_FILL);
+    b.plain_button("sc.save", "儲存選取範圍", thirds(2), y, third, KEY_FILL);
     y += ROW as i32 + 4;
     b.window.push(label("files", "schematics 資料夾", DIM, "top_left", (10, y), 1.0));
     y += 12;
