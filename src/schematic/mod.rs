@@ -332,6 +332,18 @@ impl Schematic {
         self.restart_statuses();
     }
 
+    /// Turns the placement 90° about its centre, so it spins in place.
+    pub fn rotate(&mut self) {
+        let mut transform = self.placement.transform;
+        transform.turns = (transform.turns + 1) % 4;
+        if let Some(structure) = &self.structure {
+            let before = self.placement.transform.size(structure.size);
+            let o = &mut self.placement.origin;
+            *o = pivot(*o, before);
+        }
+        self.set_transform(transform);
+    }
+
     pub fn set_transform(&mut self, transform: Transform) {
         self.placement.transform = transform;
         if self.structure.is_some() {
@@ -452,6 +464,12 @@ fn sweep() {
 const NUDGE_KEY: &str = "ControlLeft";
 /// Pixel wheel distance counted as one notch, for touchpads.
 const PIXELS_PER_NOTCH: f32 = 40.0;
+
+/// The origin that keeps a footprint of `size` centred after a quarter turn swaps X and Z.
+/// Truncating division rounds both ways alike, so four turns return to the start.
+fn pivot(origin: (i32, i32, i32), size: (i32, i32, i32)) -> (i32, i32, i32) {
+    (origin.0 + (size.0 - size.2) / 2, origin.1, origin.2 + (size.2 - size.0) / 2)
+}
 
 /// `steps` blocks along the world axis closest to `direction`.
 fn axis_step((x, y, z): (f32, f32, f32), steps: i32) -> (i32, i32, i32) {
@@ -1270,6 +1288,21 @@ mod tests {
         assert!(!wants(&p, 0, Some(1)));
         // A layer above the top shows the top.
         assert!(wants(&p, 2, Some(40)));
+    }
+
+    #[test]
+    fn quarter_turns_keep_the_centre() {
+        let mut origin = (10, 5, 20);
+        let mut size = (5, 2, 2);
+        for _ in 0..4 {
+            let next = pivot(origin, size);
+            let centre = |o: (i32, i32, i32), s: (i32, i32, i32)| (2 * o.0 + s.0, 2 * o.2 + s.2);
+            let (a, b) = (centre(origin, size), centre(next, (size.2, size.1, size.0)));
+            assert!((a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1);
+            origin = next;
+            size = (size.2, size.1, size.0);
+        }
+        assert_eq!(origin, (10, 5, 20));
     }
 
     #[test]

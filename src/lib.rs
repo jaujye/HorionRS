@@ -538,10 +538,7 @@ fn schematic_action(state: &mut State, action: &str) {
                 s.place_at(feet);
             }
         }
-        "rot" => {
-            transform.turns = (transform.turns + 1) % 4;
-            s.set_transform(transform);
-        }
+        "rot" => s.rotate(),
         "mir" => {
             transform.mirror = !transform.mirror;
             s.set_transform(transform);
