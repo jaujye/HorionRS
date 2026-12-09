@@ -425,6 +425,15 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
             if controls.keys_pressed.iter().any(|k| k == BROWSER_KEY) {
                 open_browser(state);
             }
+            let ctrl = controls.keys_held.iter().any(|k| k == "ControlLeft");
+            if ctrl && state.enabled(Module::Schematic) && state.schematic.loaded() {
+                // Ctrl+R turns the schematic 90°, Ctrl+T mirrors it, like the settings buttons.
+                for (key, action) in [("KeyR", "rot"), ("KeyT", "mir")] {
+                    if controls.keys_pressed.iter().any(|k| k == key) {
+                        schematic_action(state, action);
+                    }
+                }
+            }
             for module in MODULES {
                 let key = &state.keys[module as usize];
                 if !key.is_empty() && controls.keys_pressed.iter().any(|k| k == key) {
