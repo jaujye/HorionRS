@@ -11,6 +11,7 @@ mod build;
 mod convert;
 mod holo;
 pub mod materials;
+mod name_keys;
 mod nbt;
 
 use crate::{P, State};

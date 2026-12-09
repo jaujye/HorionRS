@@ -6,7 +6,7 @@
 //! page per module. Keybind captions, toggle states and slider values are host
 //! bindings (`#row_<index>_value`), so dragging a slider needs no rebuild.
 
-use crate::{MODULES, Module, P, State, params};
+use crate::{MODULES, Module, P, State, params, schematic::materials};
 
 const NAMESPACE: &str = "horionrs";
 const ROW: u32 = 18;
@@ -54,10 +54,11 @@ pub fn escape(text: &str) -> String {
 /// Wraps a document as the surface record the host expects. The document travels as a JSON
 /// string, so every fragment is written already escaped (`\\"`): scanning tens of kilobytes
 /// to escape them would cost more fuel than one frame allows.
-fn surface(root: &str, document: &str) -> String {
+fn surface(root: &str, document: &str, bindings: &[String]) -> String {
     format!(
-        "{{\"screen\":\"{NAMESPACE}.{root}\",\"document\":\"{}\",\"bindings\":{{}}}}",
-        document
+        "{{\"screen\":\"{NAMESPACE}.{root}\",\"document\":\"{}\",\"bindings\":{{{}}}}}",
+        document,
+        bindings.join(",")
     )
 }
 
@@ -162,7 +163,7 @@ pub fn hud_json(
          \\\"controls\\\":[{}]}}}}",
         controls.join(",")
     );
-    surface("hud", &document)
+    surface("hud", &document, &[])
 }
 
 /// The block and entity counts of the player's chunk, bottom up from the bottom left corner.
@@ -249,6 +250,8 @@ fn button(index: usize, x: i32, y: i32, width: u32, inner: &[String]) -> String 
 struct Builder {
     controls: Vec<String>,
     window: Vec<String>,
+    /// Surface bindings, as `"#name":value` JSON members.
+    bindings: Vec<String>,
 }
 
 impl Builder {
@@ -304,6 +307,7 @@ impl Builder {
 pub fn panel_json(state: &State) -> String {
     let mut builder = Builder {
         controls: Vec::new(),
+        bindings: Vec::new(),
         window: vec![rounded("background", "0.05,0.05,0.07,0.9", 4, None)],
     };
     let (width, height) = match state.page {
@@ -320,7 +324,7 @@ pub fn panel_json(state: &State) -> String {
     );
     format!(
         "{{\"surface\":{},\"controls\":[{}],\"show_gameplay_hud\":true}}",
-        surface("gui", &document),
+        surface("gui", &document, &builder.bindings),
         builder.controls.join(",")
     )
 }
@@ -550,6 +554,24 @@ fn column_x(column: usize) -> i32 {
     10 + column as i32 * (COLUMN_W as i32 + 10)
 }
 
+/// Height of a material list row, room for its item icon.
+const MATERIAL_ROW_H: i32 = 15;
+
+/// An item icon drawn by the host from the item identifier (without `minecraft:`).
+fn item_icon(b: &mut Builder, n: usize, item: &str, x: i32, y: i32) {
+    let binding = format!("#mat_icon_{n}");
+    b.window.push(format!(
+        "{{\\\"icon{n}\\\":{{\\\"type\\\":\\\"custom\\\",\\\"renderer\\\":\\\"inventory_item_renderer\\\",\
+         \\\"size\\\":[13,13],\\\"anchor_from\\\":\\\"top_left\\\",\\\"anchor_to\\\":\\\"top_left\\\",\
+         \\\"offset\\\":[{x},{y}],\\\"bindings\\\":[{{\\\"binding_name\\\":\\\"{binding}\\\",\
+         \\\"binding_name_override\\\":\\\"#item_renderer_data\\\"}}]}}}}"
+    ));
+    b.bindings.push(format!(
+        "\"{binding}\":{{\"item\":{{\"identifier\":\"minecraft:{}\",\"metadata\":0}}}}",
+        escape(item)
+    ));
+}
+
 /// Rows per material list page.
 pub const MATERIAL_ROWS: usize = 16;
 
@@ -593,13 +615,17 @@ fn materials_page(state: &State, b: &mut Builder) -> (u32, u32) {
     for (row, m) in shown.iter().skip(page * ROWS).take(ROWS).enumerate() {
         // Green: nothing left to place, or your inventory covers it. Red: you are short.
         let color = if m.missing == 0 || m.short() == 0 { GREEN } else { RED };
-        let name = if m.item.chars().count() > 22 {
-            format!("{}…", m.item.chars().take(21).collect::<String>())
-        } else {
-            m.item.clone()
+        // A language key label shows the game's own name in the player's language.
+        let name = match materials::name_key(&m.item) {
+            Some(key) => key.to_owned(),
+            None if m.item.chars().count() > 20 => {
+                format!("{}…", m.item.chars().take(19).collect::<String>())
+            }
+            None => m.item.clone(),
         };
+        item_icon(b, row, &m.item, 10, y - 2);
         let cells = [
-            (name, 10, if m.missing == 0 { DIM } else { WHITE }),
+            (name, 26, if m.missing == 0 { DIM } else { WHITE }),
             (m.total.to_string(), 150, DIM),
             (m.missing.to_string(), 205, color),
             (m.have.to_string(), 260, color),
@@ -607,7 +633,7 @@ fn materials_page(state: &State, b: &mut Builder) -> (u32, u32) {
         for (column, (text, x, tint)) in cells.into_iter().enumerate() {
             b.window.push(label(&format!("r{row}c{column}"), &text, tint, "top_left", (x, y), 1.0));
         }
-        y += 12;
+        y += MATERIAL_ROW_H;
     }
     let short: u32 = all.iter().map(|m| m.short()).sum();
     if short > 0 {
@@ -616,4 +642,27 @@ fn materials_page(state: &State, b: &mut Builder) -> (u32, u32) {
         y += 14;
     }
     (WIDTH + 20, y as u32 + 12)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_icons_bind_their_item_in_valid_json() {
+        let mut b = Builder { controls: Vec::new(), window: Vec::new(), bindings: Vec::new() };
+        item_icon(&mut b, 0, "hopper", 10, 20);
+        let document = format!(
+            "{{\\\"namespace\\\":\\\"x\\\",\\\"gui\\\":{{\\\"type\\\":\\\"panel\\\",\\\"controls\\\":[{}]}}}}",
+            b.window.join(",")
+        );
+        let outer: serde_json::Value =
+            serde_json::from_str(&surface("gui", &document, &b.bindings)).unwrap();
+        let inner: serde_json::Value =
+            serde_json::from_str(outer["document"].as_str().unwrap()).unwrap();
+        let icon = &inner["gui"]["controls"][0]["icon0"];
+        assert_eq!(icon["renderer"], "inventory_item_renderer");
+        assert_eq!(icon["bindings"][0]["binding_name"], "#mat_icon_0");
+        assert_eq!(outer["bindings"]["#mat_icon_0"]["item"]["identifier"], "minecraft:hopper");
+    }
 }

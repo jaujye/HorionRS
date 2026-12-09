@@ -96,3 +96,19 @@ mod tests {
         assert_eq!(stacks(5), "5");
     }
 }
+
+/// The language key the game names `item` (without `minecraft:`) by, when it is a vanilla item.
+pub fn name_key(item: &str) -> Option<&'static str> {
+    let keys = super::name_keys::NAME_KEYS;
+    keys.binary_search_by(|(id, _)| (*id).cmp(item)).ok().map(|i| keys[i].1)
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn finds_language_keys() {
+        assert_eq!(super::name_key("hopper"), Some("tile.hopper.name"));
+        assert!(super::name_key("quartz_block").is_some());
+        assert_eq!(super::name_key("not_an_item"), None);
+    }
+}
