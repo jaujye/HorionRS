@@ -307,6 +307,7 @@ pub fn panel_json(state: &State) -> String {
         window: vec![rounded("background", "0.05,0.05,0.07,0.9", 4, None)],
     };
     let (width, height) = match state.page {
+        _ if state.materials => materials_page(state, &mut builder),
         _ if state.browser => browser_page(state, &mut builder),
         None => module_list(state, &mut builder),
         Some(module) => settings_page(state, module, &mut builder),
@@ -487,7 +488,9 @@ fn schematic_controls(state: &State, b: &mut Builder, mut y: i32) -> i32 {
     b.plain_button("sc.c2", "角落 2 (腳下)", thirds(1), y, third, KEY_FILL);
     b.plain_button("sc.save", "儲存選取範圍", thirds(2), y, third, KEY_FILL);
     y += ROW as i32;
-    b.plain_button("br.open", "開啟投影檔案 (M)", 10, y, SETTINGS_W, ON);
+    let half = (SETTINGS_W - GAP) / 2;
+    b.plain_button("br.open", "開啟投影檔案 (M)", 10, y, half, ON);
+    b.plain_button("mat.open", "材料清單 (Ctrl+M)", 10 + (half + GAP) as i32, y, half, ON);
     y + ROW as i32
 }
 
@@ -545,4 +548,72 @@ fn browser_page(state: &State, b: &mut Builder) -> (u32, u32) {
 /// Left edge of a column inside the window; the column past the last gives the window width.
 fn column_x(column: usize) -> i32 {
     10 + column as i32 * (COLUMN_W as i32 + 10)
+}
+
+/// Rows per material list page.
+pub const MATERIAL_ROWS: usize = 16;
+
+/// The material list (Ctrl+M): per item, the total, what is still missing and what you carry.
+fn materials_page(state: &State, b: &mut Builder) -> (u32, u32) {
+    const ROWS: usize = MATERIAL_ROWS;
+    const WIDTH: u32 = 300;
+    const GREEN: &str = "0.45,0.95,0.45";
+    const RED: &str = "1,0.5,0.45";
+    let s = &state.schematic;
+    b.window.push(label("title", "材料清單", ACCENT, "top_middle", (0, 6), 1.0));
+    b.plain_button("back", "< 設定", 10, 4, 44, KEY_FILL);
+    let mut y = 24;
+    if !s.loaded() {
+        b.window.push(label("none", "還沒有載入投影 (按 M 開啟檔案)", DIM, "top_left", (10, y), 1.0));
+        return (WIDTH + 20, y as u32 + 24);
+    }
+    let all = s.materials();
+    let done = all.iter().filter(|m| m.missing == 0).count();
+    let summary = format!("{} 種材料，已完成 {done} 種", all.len());
+    b.window.push(label("summary", &summary, DIM, "top_left", (10, y), 1.0));
+    y += 12;
+    let hide = if state.materials_hide_done { ON } else { KEY_FILL };
+    b.plain_button("mat.done", "隱藏已完成", 10, y, 90, hide);
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|m| !state.materials_hide_done || m.missing > 0)
+        .collect();
+    let pages = shown.len().div_ceil(ROWS).max(1);
+    let page = state.materials_page.min(pages - 1);
+    b.plain_button("mat.prev", "<", (WIDTH - 90) as i32, y, 24, KEY_FILL);
+    let pager = format!("{}/{pages}", page + 1);
+    b.window.push(label("pager", &pager, WHITE, "top_left", ((WIDTH - 58) as i32, y + 3), 1.0));
+    b.plain_button("mat.next", ">", (WIDTH - 14) as i32, y, 24, KEY_FILL);
+    y += ROW as i32 + 2;
+    let columns = [("物品", 10), ("需要", 150), ("缺少", 205), ("背包", 260)];
+    for (i, (text, x)) in columns.into_iter().enumerate() {
+        b.window.push(label(&format!("h{i}"), text, ACCENT, "top_left", (x, y), 1.0));
+    }
+    y += 13;
+    for (row, m) in shown.iter().skip(page * ROWS).take(ROWS).enumerate() {
+        // Green: nothing left to place, or your inventory covers it. Red: you are short.
+        let color = if m.missing == 0 || m.short() == 0 { GREEN } else { RED };
+        let name = if m.item.chars().count() > 22 {
+            format!("{}…", m.item.chars().take(21).collect::<String>())
+        } else {
+            m.item.clone()
+        };
+        let cells = [
+            (name, 10, if m.missing == 0 { DIM } else { WHITE }),
+            (m.total.to_string(), 150, DIM),
+            (m.missing.to_string(), 205, color),
+            (m.have.to_string(), 260, color),
+        ];
+        for (column, (text, x, tint)) in cells.into_iter().enumerate() {
+            b.window.push(label(&format!("r{row}c{column}"), &text, tint, "top_left", (x, y), 1.0));
+        }
+        y += 12;
+    }
+    let short: u32 = all.iter().map(|m| m.short()).sum();
+    if short > 0 {
+        let line = format!("背包還差 {} 個方塊", short);
+        b.window.push(label("short", &line, RED, "top_left", (10, y + 4), 1.0));
+        y += 14;
+    }
+    (WIDTH + 20, y as u32 + 12)
 }

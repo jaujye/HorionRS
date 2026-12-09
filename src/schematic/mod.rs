@@ -10,13 +10,14 @@ pub mod model;
 mod build;
 mod convert;
 mod holo;
+pub mod materials;
 mod nbt;
 
 use crate::{P, State};
 use model::{Block, Structure, Transform, VOID};
 use mod_api::{
     bindings::cinnabar::{
-        extension::{budget, events, gameplay, input, terrain},
+        extension::{budget, events, gameplay, input, player_state, terrain},
         world_draw::assets,
     },
     drawing::{api, instance},
@@ -112,6 +113,8 @@ struct Placed {
     status: Vec<Status>,
     shown: Vec<bool>,
     needed: Vec<u32>,
+    /// Cells per palette entry that place a block, whatever their status.
+    totals: Vec<u32>,
     wrong: BTreeSet<u32>,
     /// Cells per status, indexed by `Status as usize`.
     counts: [u32; 6],
@@ -421,26 +424,39 @@ impl Schematic {
             self.placement.file
         ));
         if materials {
-            let mut needed: BTreeMap<&str, u32> = BTreeMap::new();
-            for (p, count) in placed.needed.iter().enumerate() {
-                if *count > 0 {
-                    let name = placed.palette[p].name.trim_start_matches("minecraft:");
-                    *needed.entry(name).or_default() += count;
-                }
+            let missing: Vec<_> = self.materials().into_iter().filter(|m| m.missing > 0).collect();
+            for m in missing.iter().take(8) {
+                lines.push(format!("  {} ×{}  背包 {}", m.item, materials::stacks(m.missing), m.have));
             }
-            let mut needed: Vec<_> = needed.into_iter().collect();
-            needed.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-            for (name, count) in needed.iter().take(8) {
-                let stacks = count / 64;
-                let rest = count % 64;
-                lines.push(format!("  {name} ×{count} ({stacks}組+{rest})"));
-            }
-            if needed.len() > 8 {
-                lines.push(format!("  …還有 {} 種", needed.len() - 8));
+            if missing.len() > 8 {
+                lines.push(format!("  …還有 {} 種 (Ctrl+M 完整清單)", missing.len() - 8));
             }
         }
         lines
     }
+
+    /// The loaded schematic's materials against the player's inventory; empty when none is.
+    pub fn materials(&self) -> Vec<materials::Material> {
+        let Some(placed) = &self.placed else {
+            return Vec::new();
+        };
+        materials::list(&placed.palette, &placed.totals, &placed.needed, &inventory())
+    }
+}
+
+/// Item counts across the inventory, hotbar and offhand, by identifier.
+fn inventory() -> BTreeMap<String, u32> {
+    let mut counts = BTreeMap::new();
+    if let Some(equipment) = player_state::read_equipment().ok().flatten() {
+        for slot in equipment.inventory.iter().chain(std::iter::once(&equipment.offhand)) {
+            if let Some(item) = &slot.item
+                && let Some(id) = &item.identifier
+            {
+                *counts.entry(id.clone()).or_default() += u32::from(item.count);
+            }
+        }
+    }
+    counts
 }
 
 thread_local! {
@@ -880,6 +896,7 @@ fn new_placed(structure: &Structure, transform: Transform) -> Placed {
     Placed {
         size,
         needed: vec![0; palette.len()],
+        totals: vec![0; palette.len()],
         palette,
         normalized,
         cells: vec![VOID; volume],
@@ -899,10 +916,14 @@ fn new_placed(structure: &Structure, transform: Transform) -> Placed {
 /// Recomputes needed materials and the wrong set from statuses.
 fn recount(placed: &mut Placed) {
     placed.needed.iter_mut().for_each(|n| *n = 0);
+    placed.totals.iter_mut().for_each(|n| *n = 0);
     placed.wrong.clear();
     placed.counts = [0; 6];
     for (i, status) in placed.status.iter().enumerate() {
         placed.counts[*status as usize] += 1;
+        if *status != Status::Skip {
+            placed.totals[placed.cells[i] as usize] += 1;
+        }
         if status.needs_block() {
             placed.needed[placed.cells[i] as usize] += 1;
         }
@@ -1223,6 +1244,7 @@ mod tests {
             status: vec![Status::Unknown; volume],
             shown: vec![true; volume],
             needed: vec![volume as u32],
+            totals: vec![volume as u32],
             wrong: BTreeSet::new(),
             counts: [volume as u32, 0, 0, 0, 0, 0],
             geometry: None,

@@ -174,6 +174,13 @@ pub struct State {
     pub page: Option<Module>,
     /// The schematic file browser (key M) replaces the panel page while open.
     pub browser: bool,
+    /// The material list replaces the panel page while open.
+    pub materials: bool,
+    /// Page of the material list, and whether finished materials are hidden.
+    pub materials_page: usize,
+    pub materials_hide_done: bool,
+    /// Seconds until the open material list is rebuilt with fresh counts.
+    materials_timer: f32,
     /// The schematic message the panel was last built with, to rebuild when it changes.
     shown_message: Option<String>,
     capture: Option<Target>,
@@ -208,6 +215,10 @@ impl State {
             values: params::defaults(),
             page: None,
             browser: false,
+            materials: false,
+            materials_page: 0,
+            materials_hide_done: false,
+            materials_timer: 0.0,
             shown_message: None,
             capture: None,
             dirty_panel: true,
@@ -334,6 +345,14 @@ fn frame(state: &mut State) {
             state.settings_dirty = false;
         }
     }
+    if state.materials {
+        // Counts change as blocks are placed and items picked up: refresh the open list.
+        state.materials_timer -= seconds;
+        if state.materials_timer <= 0.0 {
+            state.materials_timer = MATERIALS_REFRESH;
+            state.dirty_panel = true;
+        }
+    }
     if state.browser && state.shown_message != state.schematic.message {
         // The browser shows load progress and errors; keep it current.
         state.shown_message.clone_from(&state.schematic.message);
@@ -413,19 +432,25 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
         }
     } else if !input::read_native_editing().unwrap_or(false) {
         if controls.keys_pressed.iter().any(|key| *key == state.gui_key) {
-            if state.browser {
-                // The ClickGui key always opens the module list, not a leftover browser.
+            if state.browser || state.materials {
+                // The ClickGui key always opens the module list, not a leftover page.
                 state.browser = false;
+                state.materials = false;
                 state.dirty_panel = true;
             }
             let result = panel::toggle();
             state.note("panel", result);
         }
         if !controls.panel_open && controls.gameplay {
-            if controls.keys_pressed.iter().any(|k| k == BROWSER_KEY) {
-                open_browser(state);
-            }
             let ctrl = controls.keys_held.iter().any(|k| k == "ControlLeft");
+            if controls.keys_pressed.iter().any(|k| k == BROWSER_KEY) {
+                // M opens the file browser, Ctrl+M the material list.
+                if ctrl {
+                    open_materials(state);
+                } else {
+                    open_browser(state);
+                }
+            }
             if ctrl && state.enabled(Module::Schematic) && state.schematic.loaded() {
                 // Ctrl+R turns the schematic 90°, Ctrl+T mirrors it, like the settings buttons.
                 for (key, action) in [("KeyR", "rot"), ("KeyT", "mir")] {
@@ -448,7 +473,28 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
 }
 
 fn handle_event(state: &mut State, id: &str, value: f32) {
-    if id == "back" && state.browser {
+    if id == "back" && state.materials {
+        state.materials = false;
+        state.page = Some(Module::Schematic);
+        state.dirty_panel = true;
+    } else if id == "mat.open" {
+        open_materials(state);
+    } else if id == "mat.prev" || id == "mat.next" {
+        let rows = state
+            .schematic
+            .materials()
+            .iter()
+            .filter(|m| !state.materials_hide_done || m.missing > 0)
+            .count();
+        let last = rows.div_ceil(ui::MATERIAL_ROWS).max(1) - 1;
+        let page = state.materials_page.min(last);
+        state.materials_page = if id == "mat.next" { (page + 1).min(last) } else { page.saturating_sub(1) };
+        state.dirty_panel = true;
+    } else if id == "mat.done" {
+        state.materials_hide_done = !state.materials_hide_done;
+        state.materials_page = 0;
+        state.dirty_panel = true;
+    } else if id == "back" && state.browser {
         state.browser = false;
         state.page = Some(Module::Schematic);
         state.dirty_panel = true;
@@ -501,11 +547,25 @@ fn handle_event(state: &mut State, id: &str, value: f32) {
 /// Opens the schematic file browser, like Litematica's load menu.
 const BROWSER_KEY: &str = "KeyM";
 
+/// Seconds between material list refreshes while it is open.
+const MATERIALS_REFRESH: f32 = 1.0;
+
+/// Shows the material list in the panel.
+fn open_materials(state: &mut State) {
+    state.browser = false;
+    state.materials = true;
+    state.materials_timer = MATERIALS_REFRESH;
+    state.dirty_panel = true;
+    let result = panel::open();
+    state.note("panel", result);
+}
+
 /// Shows the schematic file browser in the panel, turning the module on so a load is drawn.
 fn open_browser(state: &mut State) {
     if !state.enabled(Module::Schematic) {
         state.toggle(Module::Schematic);
     }
+    state.materials = false;
     state.browser = true;
     state.shown_message.clone_from(&state.schematic.message);
     state.schematic.refresh_files();
