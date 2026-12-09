@@ -181,6 +181,8 @@ pub struct State {
     pub materials_hide_done: bool,
     /// Seconds until the open material list is rebuilt with fresh counts.
     materials_timer: f32,
+    /// Counts the open material list was built with.
+    materials_signature: Vec<(u32, u32)>,
     /// The schematic message the panel was last built with, to rebuild when it changes.
     shown_message: Option<String>,
     capture: Option<Target>,
@@ -219,6 +221,7 @@ impl State {
             materials_page: 0,
             materials_hide_done: false,
             materials_timer: 0.0,
+            materials_signature: Vec::new(),
             shown_message: None,
             capture: None,
             dirty_panel: true,
@@ -350,7 +353,17 @@ fn frame(state: &mut State) {
         state.materials_timer -= seconds;
         if state.materials_timer <= 0.0 {
             state.materials_timer = MATERIALS_REFRESH;
-            state.dirty_panel = true;
+            // Rebuild only when a count changed.
+            let signature: Vec<(u32, u32)> = state
+                .schematic
+                .materials()
+                .iter()
+                .map(|m| (m.missing, m.have))
+                .collect();
+            if signature != state.materials_signature {
+                state.materials_signature = signature;
+                state.dirty_panel = true;
+            }
         }
     }
     if state.browser && state.shown_message != state.schematic.message {
@@ -364,6 +377,10 @@ fn frame(state: &mut State) {
         publish_panel(state);
         state.dirty_panel = false;
         state.text_timer = TEXT_INTERVAL;
+        // The schematic's draws expire with each callback: keep them on screen this frame.
+        if state.enabled(Module::Schematic) {
+            schematic::resubmit();
+        }
         return;
     }
     if state.dirty_outputs {

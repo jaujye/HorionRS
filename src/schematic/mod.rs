@@ -482,6 +482,31 @@ fn retire(handle: api::Handle) {
     }
 }
 
+thread_local! {
+    /// The draws last sent for each frame group, to send again on frames that skip drawing.
+    static LAST_DRAWS: std::cell::RefCell<Vec<(&'static str, Vec<api::Instance>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Replaces a frame group and remembers it for [`resubmit`].
+fn submit(group: &'static str, draws: Vec<api::Instance>) {
+    let _ = api::replace_frame_group(group, &draws);
+    LAST_DRAWS.with_borrow_mut(|last| match last.iter_mut().find(|(name, _)| *name == group) {
+        Some(entry) => entry.1 = draws,
+        None => last.push((group, draws)),
+    });
+}
+
+/// Sends last frame's draws again. Frame groups expire after every callback, so a frame that
+/// skips the schematic (one rebuilding the panel) would otherwise blank it for a frame.
+pub fn resubmit() {
+    LAST_DRAWS.with_borrow(|last| {
+        for (group, draws) in last {
+            let _ = api::replace_frame_group(group, draws);
+        }
+    });
+}
+
 /// Retries releasing retired geometry; anything still refused waits for the next frame.
 fn sweep() {
     RETIRED.with_borrow_mut(|retired| retired.retain(|&handle| api::remove(handle).is_err()));
@@ -598,7 +623,7 @@ pub fn frame(
             draws.extend(placed.holo.draws(dimension, origin, holo_alpha));
         }
     }
-    let _ = api::replace_frame_group("horionrs_schem", &draws);
+    submit("horionrs_schem", draws);
 
     if s.cube.is_none() {
         s.cube = api::create_geometry(&cube_spec()).ok();
@@ -631,7 +656,7 @@ pub fn frame(
             lines.push(outline(cube, dimension, origin, cell, (1, 1, 1), color, walls, 0.01));
         }
     }
-    let _ = api::replace_frame_group("horionrs_schem_lines", &lines);
+    submit("horionrs_schem_lines", lines);
 }
 
 /// Seconds the client gets to write a save before the file list is read again.
@@ -695,7 +720,7 @@ fn selection_frame(s: &mut Schematic, dimension: i32, clock: f32) {
             draws.push(outline(cube, dimension, min, (0, 0, 0), size, SELECTION, false, 0.01));
         }
     }
-    let _ = api::replace_frame_group("horionrs_schem_select", &draws);
+    submit("horionrs_schem_select", draws);
 }
 
 /// An outline box around `cells` blocks starting at `origin + cell`, grown by `inset`.
