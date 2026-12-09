@@ -379,6 +379,11 @@ fn frame(state: &mut State) {
         let held = controls.as_ref().map_or(&[][..], |c| c.keys_held.as_slice());
         schematic::frame(state, world.dimension, world.position, gameplay_frame.is_some(), held);
     }
+    // Runs with the module off too, so the wheel claim is released.
+    let held = controls.as_ref().map_or(&[][..], |c| c.keys_held.as_slice());
+    if state.schematic.wheel_nudge(schematic_on && gameplay_frame.is_some(), held) {
+        state.mark_settings();
+    }
     movement(state, gameplay_frame.is_some());
 
     state.text_timer += seconds;

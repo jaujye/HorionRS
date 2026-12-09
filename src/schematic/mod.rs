@@ -16,7 +16,7 @@ use crate::{P, State};
 use model::{Block, Structure, Transform, VOID};
 use mod_api::{
     bindings::cinnabar::{
-        extension::{budget, events, terrain},
+        extension::{budget, events, gameplay, input, terrain},
         world_draw::assets,
     },
     drawing::{api, instance},
@@ -179,6 +179,10 @@ pub struct Schematic {
     save: Option<[f32; 8]>,
     /// Clock time at which the file list is read again after a save.
     refresh_at: Option<f32>,
+    /// Wheel notches not yet turned into a move.
+    wheel: f32,
+    /// The gameplay wheel is claimed while the move key is held.
+    scroll_claimed: bool,
 }
 
 impl Schematic {
@@ -202,6 +206,8 @@ impl Schematic {
             corners: [None, None],
             save: None,
             refresh_at: None,
+            wheel: 0.0,
+            scroll_claimed: false,
         }
     }
 
@@ -288,6 +294,37 @@ impl Schematic {
         let o = &mut self.placement.origin;
         *o = (o.0 + delta.0, o.1 + delta.1, o.2 + delta.2);
         self.restart_statuses();
+    }
+
+    /// Ctrl + wheel moves a loaded schematic one block per notch along the axis you look along;
+    /// wheel up moves it away from you. True when it moved.
+    pub fn wheel_nudge(&mut self, enabled: bool, keys_held: &[String]) -> bool {
+        let want = enabled && self.placed.is_some();
+        if want != self.scroll_claimed {
+            let keys = if want { vec![NUDGE_KEY.to_owned()] } else { Vec::new() };
+            if input::reserve_scroll(&keys).is_ok() {
+                self.scroll_claimed = want;
+            }
+        }
+        if !want || !keys_held.iter().any(|k| k == NUDGE_KEY) {
+            self.wheel = 0.0;
+            return false;
+        }
+        let Ok(scroll) = input::read_scroll() else {
+            return false;
+        };
+        self.wheel += scroll.line_y + scroll.pixel_y / PIXELS_PER_NOTCH;
+        let steps = self.wheel.trunc() as i32;
+        if steps == 0 {
+            return false;
+        }
+        self.wheel -= steps as f32;
+        let Some(camera) = gameplay::read_camera().ok().flatten() else {
+            return false;
+        };
+        let delta = axis_step(build::look((camera.yaw, camera.pitch)), steps);
+        self.shift(delta);
+        true
     }
 
     pub fn place_at(&mut self, origin: (i32, i32, i32)) {
@@ -391,6 +428,23 @@ impl Schematic {
             }
         }
         lines
+    }
+}
+
+/// Held with the wheel to move the schematic; the wheel then leaves the hotbar alone.
+const NUDGE_KEY: &str = "ControlLeft";
+/// Pixel wheel distance counted as one notch, for touchpads.
+const PIXELS_PER_NOTCH: f32 = 40.0;
+
+/// `steps` blocks along the world axis closest to `direction`.
+fn axis_step((x, y, z): (f32, f32, f32), steps: i32) -> (i32, i32, i32) {
+    let sign = |v: f32| if v < 0.0 { -steps } else { steps };
+    if x.abs() >= y.abs() && x.abs() >= z.abs() {
+        (sign(x), 0, 0)
+    } else if y.abs() >= z.abs() {
+        (0, sign(y), 0)
+    } else {
+        (0, 0, sign(z))
     }
 }
 
@@ -1198,6 +1252,16 @@ mod tests {
         assert!(!wants(&p, 0, Some(1)));
         // A layer above the top shows the top.
         assert!(wants(&p, 2, Some(40)));
+    }
+
+    #[test]
+    fn wheel_moves_along_the_nearest_axis() {
+        assert_eq!(axis_step((0.9, -0.2, 0.1), 2), (2, 0, 0));
+        assert_eq!(axis_step((-0.1, -0.95, 0.2), 1), (0, -1, 0));
+        assert_eq!(axis_step((0.3, 0.1, -0.8), -1), (0, 0, 1));
+        // Straight north from a yaw of pi faces negative Z.
+        let (_, _, z) = build::look((std::f32::consts::PI, 0.0));
+        assert!(z < -0.99);
     }
 
     #[test]

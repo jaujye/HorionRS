@@ -209,6 +209,11 @@ impl Builder {
     }
 }
 
+/// Unit view direction for a camera yaw and pitch in radians.
+pub fn look((yaw, pitch): (f32, f32)) -> (f32, f32, f32) {
+    (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
+}
+
 /// The first missing schematic block along the view ray, stopping at real terrain.
 fn easy_place_target(
     frame: &Frame,
@@ -216,11 +221,7 @@ fn easy_place_target(
     eye: (f32, f32, f32),
     (yaw, pitch): (f32, f32),
 ) -> Option<(i32, i32, i32)> {
-    let direction = (
-        -yaw.sin() * pitch.cos(),
-        -pitch.sin(),
-        yaw.cos() * pitch.cos(),
-    );
+    let direction = look((yaw, pitch));
     for cell in ray_cells(eye, direction, REACH) {
         if window.get(cell) == Cell::Solid {
             return None;
