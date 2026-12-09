@@ -7,6 +7,15 @@
 | HorionRS mod | 本 repo | WebAssembly 個人 mod，不修改客戶端，所有能力經過 Cinnabar 的授權（grant）機制 |
 | 客戶端 fork | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/horionrs) 的 `horionrs` 分支 | mod API 做不到的功能（Jetpack、渲染控制），直接改客戶端 |
 
+## 支援的遊戲版本
+
+| 項目 | 版本 |
+| --- | --- |
+| Minecraft 基岩版 | **1.26.60**（網路協定 2225） |
+| 測試用伺服器（BDS） | 1.26.60.6 |
+
+客戶端只支援這一個版本，版本固定在 fork 的 `assets/bedrock-target.json`。伺服器版本不同（較新或較舊）時，通常會在登入時被拒絕（「客戶端/伺服器版本過舊」）。基岩版更新後，要等 Cinnabar 上游跟進新協定，再把 `horionrs` 分支合併上游、重新建置並發佈新的 Release。
+
 ## 進度
 
 | 版本 | 日期 | 內容 |
