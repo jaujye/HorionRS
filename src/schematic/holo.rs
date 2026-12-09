@@ -48,7 +48,7 @@ impl Holo {
     /// Releases every mesh.
     pub fn clear(&mut self) {
         for handle in self.meshes.drain(..).flatten() {
-            let _ = api::remove(handle);
+            super::retire(handle);
         }
         self.dirty.clear();
         self.cursor = 0;
@@ -98,7 +98,7 @@ impl Holo {
             }
         };
         if let Some(old) = std::mem::replace(&mut self.meshes[section], created) {
-            let _ = api::remove(old);
+            super::retire(old);
         }
         self.dirty[section] = false;
     }

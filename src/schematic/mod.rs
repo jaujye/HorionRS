@@ -380,7 +380,7 @@ impl Schematic {
             placed.holo.clear();
         }
         if let Some(handle) = self.placed.as_mut().and_then(|p| p.geometry.take()) {
-            let _ = api::remove(handle);
+            retire(handle);
         }
     }
 
@@ -431,6 +431,23 @@ impl Schematic {
     }
 }
 
+thread_local! {
+    /// Geometry waiting to be released: the host refuses while last frame's draws still use it.
+    static RETIRED: std::cell::RefCell<Vec<api::Handle>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Releases `handle` now, or later once nothing draws it.
+fn retire(handle: api::Handle) {
+    if api::remove(handle).is_err() {
+        RETIRED.with_borrow_mut(|retired| retired.push(handle));
+    }
+}
+
+/// Retries releasing retired geometry; anything still refused waits for the next frame.
+fn sweep() {
+    RETIRED.with_borrow_mut(|retired| retired.retain(|&handle| api::remove(handle).is_err()));
+}
+
 /// Held with the wheel to move the schematic; the wheel then leaves the hotbar alone.
 const NUDGE_KEY: &str = "ControlLeft";
 /// Pixel wheel distance counted as one notch, for touchpads.
@@ -471,6 +488,7 @@ pub fn frame(
     let walls = state.flag(P::SchemWalls)
         && api::capabilities().contains(api::Permissions::RENDER_THROUGH_WALLS);
     let s = &mut state.schematic;
+    sweep();
 
     let built = s.placed.as_ref().is_some_and(|p| p.geometry.is_some());
     if built && matches!(s.job, Job::Idle) && s.built_layer != layer {
@@ -1259,8 +1277,8 @@ mod tests {
         assert_eq!(axis_step((0.9, -0.2, 0.1), 2), (2, 0, 0));
         assert_eq!(axis_step((-0.1, -0.95, 0.2), 1), (0, -1, 0));
         assert_eq!(axis_step((0.3, 0.1, -0.8), -1), (0, 0, 1));
-        // Straight north from a yaw of pi faces negative Z.
-        let (_, _, z) = build::look((std::f32::consts::PI, 0.0));
+        // The client camera faces negative Z at a yaw of zero (checked in game).
+        let (_, _, z) = build::look((0.0, 0.0));
         assert!(z < -0.99);
     }
 

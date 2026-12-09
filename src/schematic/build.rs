@@ -211,7 +211,7 @@ impl Builder {
 
 /// Unit view direction for a camera yaw and pitch in radians.
 pub fn look((yaw, pitch): (f32, f32)) -> (f32, f32, f32) {
-    (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
+    (-yaw.sin() * pitch.cos(), -pitch.sin(), -yaw.cos() * pitch.cos())
 }
 
 /// The first missing schematic block along the view ray, stopping at real terrain.
