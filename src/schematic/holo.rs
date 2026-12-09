@@ -15,15 +15,35 @@ const MAX_FACES: usize = 2_500;
 const GROW: f32 = 0.004;
 /// Hologram blue, before opacity.
 const BLUE: (f32, f32, f32) = (0.25, 0.55, 1.0);
+/// Tries a section gets before it is skipped as too costly.
+const MAX_ABORTS: u32 = 3;
 
 /// Unit offsets and face corners (counter-clockwise from outside) for the six directions.
 const FACES: [((i32, i32, i32), [[f32; 3]; 4]); 6] = [
-    ((0, -1, 0), [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]]),
-    ((0, 1, 0), [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]]),
-    ((0, 0, -1), [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]]),
-    ((0, 0, 1), [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]]),
-    ((-1, 0, 0), [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]]),
-    ((1, 0, 0), [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]]),
+    (
+        (0, -1, 0),
+        [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+    ),
+    (
+        (0, 1, 0),
+        [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+    ),
+    (
+        (0, 0, -1),
+        [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+    ),
+    (
+        (0, 0, 1),
+        [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+    ),
+    (
+        (-1, 0, 0),
+        [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+    ),
+    (
+        (1, 0, 0),
+        [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+    ),
 ];
 
 #[derive(Default)]
@@ -35,6 +55,8 @@ pub struct Holo {
     cursor: usize,
     /// A section had more faces than fit and was cut short.
     pub clipped: bool,
+    /// Consecutive tries that ran out of fuel.
+    aborts: u32,
 }
 
 impl Holo {
@@ -59,7 +81,15 @@ impl Holo {
     pub fn mark(&mut self, size: (i32, i32, i32), cell: (i32, i32, i32)) {
         let sections = sections(size);
         let (x, y, z) = cell;
-        for (dx, dy, dz) in [(0, 0, 0), (-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
+        for (dx, dy, dz) in [
+            (0, 0, 0),
+            (-1, 0, 0),
+            (1, 0, 0),
+            (0, -1, 0),
+            (0, 1, 0),
+            (0, 0, -1),
+            (0, 0, 1),
+        ] {
             let c = (x + dx, y + dy, z + dz);
             if c.0 < 0 || c.1 < 0 || c.2 < 0 || c.0 >= size.0 || c.1 >= size.1 || c.2 >= size.2 {
                 continue;
@@ -72,9 +102,17 @@ impl Holo {
     }
 
     /// Rebuilds at most one dirty section. `shown(cell)` says whether a cell is drawn.
-    pub fn step(&mut self, size: (i32, i32, i32), shown: impl Fn((i32, i32, i32)) -> bool) {
+    /// `low()` says the frame is running out of fuel; the section then waits for a later frame.
+    pub fn step(
+        &mut self,
+        size: (i32, i32, i32),
+        shown: impl Fn((i32, i32, i32)) -> bool,
+        low: impl Fn() -> bool,
+    ) {
         let count = self.dirty.len();
-        let Some(section) = (0..count).map(|i| (self.cursor + i) % count).find(|&i| self.dirty[i])
+        let Some(section) = (0..count)
+            .map(|i| (self.cursor + i) % count)
+            .find(|&i| self.dirty[i])
         else {
             return;
         };
@@ -86,7 +124,19 @@ impl Holo {
             ((s / sections.2) % sections.1) * SIDE,
             (s % sections.2) * SIDE,
         );
-        let (mesh, clipped) = section_mesh(size, base, &shown);
+        let Some((mesh, clipped)) = section_mesh(size, base, &shown, &low) else {
+            // Out of fuel: retry next frame, but give up on a section that never fits.
+            self.aborts += 1;
+            if self.aborts >= MAX_ABORTS {
+                self.aborts = 0;
+                self.dirty[section] = false;
+                self.clipped = true;
+            } else {
+                self.cursor = section;
+            }
+            return;
+        };
+        self.aborts = 0;
         self.clipped |= clipped;
         let created = if mesh.indices.is_empty() {
             None
@@ -104,7 +154,12 @@ impl Holo {
     }
 
     /// Instances for every built section at `origin`.
-    pub fn draws(&self, dimension: i32, origin: (i32, i32, i32), opacity: f32) -> Vec<api::Instance> {
+    pub fn draws(
+        &self,
+        dimension: i32,
+        origin: (i32, i32, i32),
+        opacity: f32,
+    ) -> Vec<api::Instance> {
         let a = opacity.clamp(0.0, 1.0);
         self.meshes
             .iter()
@@ -112,7 +167,10 @@ impl Holo {
             .map(|&handle| {
                 let mut draw = instance(
                     handle,
-                    api::Anchor::Block(api::BlockAnchor { dimension, position: origin }),
+                    api::Anchor::Block(api::BlockAnchor {
+                        dimension,
+                        position: origin,
+                    }),
                 );
                 // Premultiplied blending wants colour already scaled by coverage.
                 draw.tint = (BLUE.0 * a, BLUE.1 * a, BLUE.2 * a, a);
@@ -142,7 +200,8 @@ fn section_mesh(
     size: (i32, i32, i32),
     base: (i32, i32, i32),
     shown: &impl Fn((i32, i32, i32)) -> bool,
-) -> (api::Mesh, bool) {
+    low: &impl Fn() -> bool,
+) -> Option<(api::Mesh, bool)> {
     let inside = |c: (i32, i32, i32)| {
         c.0 >= 0 && c.1 >= 0 && c.2 >= 0 && c.0 < size.0 && c.1 < size.1 && c.2 < size.2
     };
@@ -150,6 +209,9 @@ fn section_mesh(
     let mut indices = Vec::new();
     for x in base.0..(base.0 + SIDE).min(size.0) {
         for z in base.2..(base.2 + SIDE).min(size.2) {
+            if low() {
+                return None;
+            }
             for y in base.1..(base.1 + SIDE).min(size.1) {
                 if !shown((x, y, z)) {
                     continue;
@@ -160,7 +222,7 @@ fn section_mesh(
                         continue;
                     }
                     if indices.len() / 6 >= MAX_FACES {
-                        return (api::Mesh { vertices, indices }, true);
+                        return Some((api::Mesh { vertices, indices }, true));
                     }
                     let first = vertices.len() as u32;
                     for corner in corners {
@@ -182,7 +244,7 @@ fn section_mesh(
             }
         }
     }
-    (api::Mesh { vertices, indices }, false)
+    Some((api::Mesh { vertices, indices }, false))
 }
 
 #[cfg(test)]
@@ -192,14 +254,18 @@ mod tests {
     #[test]
     fn meshes_only_outer_faces() {
         // Two cells side by side share one hidden face: 10 faces.
-        let (mesh, clipped) = section_mesh((2, 1, 1), (0, 0, 0), &|_| true);
+        let (mesh, clipped) = section_mesh((2, 1, 1), (0, 0, 0), &|_| true, &|| false).unwrap();
         assert!(!clipped);
         assert_eq!(mesh.indices.len() / 6, 10);
         assert_eq!(mesh.vertices.len(), 40);
         // A hidden cell is left out entirely.
-        let (mesh, _) = section_mesh((2, 1, 1), (0, 0, 0), &|c| c.0 == 0);
+        let (mesh, _) = section_mesh((2, 1, 1), (0, 0, 0), &|c| c.0 == 0, &|| false).unwrap();
         assert_eq!(mesh.indices.len() / 6, 6);
-        let low = mesh.vertices.iter().map(|v| v.position.0).fold(f32::MAX, f32::min);
+        let low = mesh
+            .vertices
+            .iter()
+            .map(|v| v.position.0)
+            .fold(f32::MAX, f32::min);
         assert!(low < 0.0);
     }
 

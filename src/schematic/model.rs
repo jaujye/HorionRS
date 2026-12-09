@@ -15,7 +15,7 @@ pub const VOID: u16 = u16::MAX;
 
 /// One palette entry: identifier plus state JSON in the client's canonical form,
 /// `{"name":{"type":"int","value":3}}` with sorted keys.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Block {
     pub name: String,
     pub states: String,
@@ -37,6 +37,11 @@ pub struct Structure {
     cells: Cells,
     pub size: (i32, i32, i32),
     pub palette: Vec<Block>,
+    /// Java palette entries still to convert, in region palette order.
+    raw: Vec<(String, Vec<(String, String)>)>,
+    /// Raw entry index to structure palette index, for the entries converted so far.
+    remap: Vec<u16>,
+    lookup: std::collections::HashMap<Block, u16>,
 }
 
 /// Where the block indices live in `bytes`.
@@ -53,11 +58,47 @@ struct Region {
     size: (i32, i32, i32),
     bits: u32,
     states: Tag,
-    /// Region palette index to structure palette index.
+    /// Region palette index to raw entry index, then to structure palette index once
+    /// conversion finishes.
     palette: Vec<u16>,
 }
 
 impl Structure {
+    /// Converts one more Java palette entry; true once every entry is converted and the
+    /// regions point at the finished palette. Always true for `.mcstructure` files.
+    pub fn convert_step(&mut self) -> Result<bool, String> {
+        if let Some((name, properties)) = self.raw.get(self.remap.len()) {
+            let block = super::convert::java_to_bedrock(name, properties);
+            let index = match self.lookup.get(&block) {
+                Some(&index) => index,
+                None => {
+                    let index = u16::try_from(self.palette.len())
+                        .ok()
+                        .filter(|i| *i < VOID)
+                        .ok_or("調色盤太大")?;
+                    self.lookup.insert(block.clone(), index);
+                    self.palette.push(block);
+                    index
+                }
+            };
+            self.remap.push(index);
+            return Ok(false);
+        }
+        if !self.raw.is_empty() {
+            if let Cells::Regions(regions) = &mut self.cells {
+                for region in regions {
+                    for entry in &mut region.palette {
+                        *entry = self.remap[usize::from(*entry)];
+                    }
+                }
+            }
+            self.raw = Vec::new();
+            self.remap = Vec::new();
+            self.lookup = std::collections::HashMap::new();
+        }
+        Ok(true)
+    }
+
     pub fn volume(&self) -> usize {
         let (x, y, z) = self.size;
         (x * y * z) as usize
@@ -115,7 +156,9 @@ fn region_cell(source: &Source, region: &Region, (x, y, z): (i32, i32, i32)) -> 
 /// Parses a Java `.litematic` file (gzip, big-endian NBT), converting blocks to Bedrock.
 #[cfg(test)]
 pub fn parse_litematic(compressed: &[u8]) -> Result<Structure, String> {
-    parse_litematic_nbt(gunzip(compressed)?)
+    let mut structure = parse_litematic_nbt(gunzip(compressed)?)?;
+    while !structure.convert_step()? {}
+    Ok(structure)
 }
 
 /// Parses the inflated NBT of a `.litematic` file, converting blocks to Bedrock.
@@ -129,7 +172,7 @@ pub fn parse_litematic_nbt(bytes: Vec<u8>) -> Result<Structure, String> {
         let axis = |name| tag.get(name).and_then(Tag::as_i64).map(|v| v as i32);
         Ok((axis("x").ok_or("座標錯誤")?, axis("y").ok_or("座標錯誤")?, axis("z").ok_or("座標錯誤")?))
     };
-    let mut palette: Vec<Block> = Vec::new();
+    let mut raw = Vec::new();
     let mut placed = Vec::new();
     for (_, region) in regions {
         let position = vector(region.get("Position"))?;
@@ -155,18 +198,12 @@ pub fn parse_litematic_nbt(bytes: Vec<u8>) -> Result<Structure, String> {
                     .collect(),
                 _ => Vec::new(),
             };
-            let block = super::convert::java_to_bedrock(name, &properties);
-            let index = match palette.iter().position(|b| *b == block) {
-                Some(index) => index,
-                None => {
-                    palette.push(block);
-                    palette.len() - 1
-                }
-            };
-            if index >= VOID as usize {
+            // Converting is the costly part; `convert_step` does it a block at a time.
+            if raw.len() >= VOID as usize {
                 return Err("調色盤太大".into());
             }
-            map.push(index as u16);
+            map.push(raw.len() as u16);
+            raw.push((name.to_owned(), properties));
         }
         let bits = (usize::BITS - entries.len().saturating_sub(1).leading_zeros()).max(2);
         let states = region.get("BlockStates").cloned().ok_or("缺少 BlockStates")?;
@@ -203,7 +240,10 @@ pub fn parse_litematic_nbt(bytes: Vec<u8>) -> Result<Structure, String> {
         order: Order::Big,
         cells: Cells::Regions(placed),
         size,
-        palette,
+        palette: Vec::new(),
+        raw,
+        remap: Vec::new(),
+        lookup: std::collections::HashMap::new(),
     })
 }
 
@@ -359,6 +399,9 @@ pub fn parse_mcstructure(bytes: Vec<u8>) -> Result<Structure, String> {
         cells: Cells::Indices(indices),
         size,
         palette,
+        raw: Vec::new(),
+        remap: Vec::new(),
+        lookup: std::collections::HashMap::new(),
     })
 }
 

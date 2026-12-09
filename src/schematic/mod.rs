@@ -98,10 +98,20 @@ enum Job {
     Inflate { compressed: Vec<u8>, inflater: Box<model::Inflater> },
     /// Parses the file once a frame has fuel to spare; `litematic` bytes are already inflated.
     Parse { bytes: Vec<u8>, litematic: bool, waited: u32 },
+    /// Converts Java palette entries a few at a time.
+    Convert,
+    /// Turns and normalizes palette entries for the placement, a few at a time.
+    Prepare { palette: Vec<Block>, normalized: Vec<model::States> },
     /// Decodes source cells into placed order.
     Place { index: usize },
     /// Builds and uploads the block grid from the current statuses.
     Words { index: usize, words: Vec<u32> },
+}
+
+impl Job {
+    fn prepare() -> Self {
+        Self::Prepare { palette: Vec::new(), normalized: Vec::new() }
+    }
 }
 
 /// The placed schematic, in block-grid order `(x * size_z + z) * size_y + y`.
@@ -352,7 +362,7 @@ impl Schematic {
         if self.structure.is_some() {
             self.unload_geometry();
             self.placed = None;
-            self.job = Job::Place { index: 0 };
+            self.job = Job::prepare();
         }
     }
 
@@ -558,7 +568,7 @@ pub fn frame(
         let (size, shown) = (placed.size, &placed.shown);
         placed
             .holo
-            .step(size, |(x, y, z)| shown[((x * size.2 + z) * size.1 + y) as usize]);
+            .step(size, |(x, y, z)| shown[((x * size.2 + z) * size.1 + y) as usize], fuel_low);
     }
     if gameplay && (easy_place || printer) && placed.drawable {
         s.builder.frame(build::Frame {
@@ -822,7 +832,7 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
                         let (x, y, z) = structure.size;
                         s.message = Some(format!("{x}×{y}×{z}，建立中…"));
                         s.structure = Some(structure);
-                        s.job = Job::Place { index: 0 };
+                        s.job = Job::Convert;
                     }
                     Err(error) => {
                         s.message = Some(format!("格式錯誤: {error}"));
@@ -831,13 +841,57 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
                 }
                 return;
             }
+            Job::Convert => {
+                let Some(structure) = s.structure.as_mut() else {
+                    s.job = Job::Idle;
+                    return;
+                };
+                loop {
+                    match structure.convert_step() {
+                        Ok(true) => {
+                            s.job = Job::prepare();
+                            break;
+                        }
+                        Ok(false) if fuel_low() => return,
+                        Ok(false) => {}
+                        Err(error) => {
+                            s.message = Some(format!("格式錯誤: {error}"));
+                            s.structure = None;
+                            s.job = Job::Idle;
+                            return;
+                        }
+                    }
+                }
+            }
+            Job::Prepare { palette, normalized } => {
+                let Some(structure) = &s.structure else {
+                    s.job = Job::Idle;
+                    return;
+                };
+                let transform = s.placement.transform;
+                // Turning and normalizing go through JSON: a few entries per frame.
+                while let Some(block) = structure.palette.get(palette.len()) {
+                    if fuel_low() {
+                        return;
+                    }
+                    let turned = transform.block(block);
+                    normalized.push(model::normalize_states(&turned.states));
+                    palette.push(turned);
+                }
+                let (palette, normalized) = (std::mem::take(palette), std::mem::take(normalized));
+                s.placed = Some(new_placed(structure, transform, palette, normalized));
+                s.job = Job::Place { index: 0 };
+            }
             Job::Place { index } => {
                 let Some(structure) = &s.structure else {
                     s.job = Job::Idle;
                     return;
                 };
                 let transform = s.placement.transform;
-                let placed = s.placed.get_or_insert_with(|| new_placed(structure, transform));
+                let Some(placed) = s.placed.as_mut() else {
+                    s.job = Job::prepare();
+                    return;
+                };
                 let volume = structure.volume();
                 let (sy, sz) = (structure.size.1, structure.size.2);
                 let mut i = *index;
@@ -888,11 +942,14 @@ fn run_job(s: &mut Schematic, layer: Option<i32>) {
     }
 }
 
-fn new_placed(structure: &Structure, transform: Transform) -> Placed {
+fn new_placed(
+    structure: &Structure,
+    transform: Transform,
+    palette: Vec<Block>,
+    normalized: Vec<model::States>,
+) -> Placed {
     let size = transform.size(structure.size);
     let volume = structure.volume();
-    let palette: Vec<Block> = structure.palette.iter().map(|b| transform.block(b)).collect();
-    let normalized = palette.iter().map(|b| model::normalize_states(&b.states)).collect();
     Placed {
         size,
         needed: vec![0; palette.len()],
@@ -1157,20 +1214,8 @@ fn compare(
     let cells = (size.0 * size.1 * size.2) as usize;
     // What each (expected palette, actual region palette) pair means, computed once.
     let mut verdicts: HashMap<(u16, u16), Status> = HashMap::new();
-    let actual: Vec<(Option<String>, model::States)> = region
-        .palette
-        .iter()
-        .map(|state| {
-            (
-                state.identifier.clone(),
-                state
-                    .canonical_state
-                    .as_deref()
-                    .map(model::normalize_states)
-                    .unwrap_or_default(),
-            )
-        })
-        .collect();
+    // Region states are normalized only when a verdict needs them: parsing JSON is costly.
+    let mut actual: Vec<Option<model::States>> = vec![None; region.palette.len()];
     for cell in next..cells {
         if cell % CHECK_EVERY == 0 && cell != next && fuel_low() {
             placed.verify.region = Some((section, region, cell));
@@ -1192,13 +1237,21 @@ fn compare(
         } else {
             let slot = region.states.get(cell).copied().unwrap_or(u16::MAX);
             *verdicts.entry((expected, slot)).or_insert_with(|| {
-                let (name, states) = actual
-                    .get(slot as usize)
-                    .map_or((None, None), |(n, s)| (n.as_deref(), Some(s)));
+                let state = region.palette.get(slot as usize);
+                let name = state.and_then(|s| s.identifier.as_deref());
                 let want = &placed.palette[expected as usize];
                 if empty(name) {
                     Status::Missing
                 } else if name == Some(want.name.as_str()) {
+                    let states = state.zip(actual.get_mut(slot as usize)).map(|(state, cache)| {
+                        &*cache.get_or_insert_with(|| {
+                            state
+                                .canonical_state
+                                .as_deref()
+                                .map(model::normalize_states)
+                                .unwrap_or_default()
+                        })
+                    });
                     if states.is_none_or(|s| model::agrees(&placed.normalized[expected as usize], s)) {
                         Status::Correct
                     } else {

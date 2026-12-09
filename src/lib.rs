@@ -452,8 +452,8 @@ fn handle_input(state: &mut State, controls: &input::Controls) {
                 }
             }
             if ctrl && state.enabled(Module::Schematic) && state.schematic.loaded() {
-                // Ctrl+R turns the schematic 90°, Ctrl+T mirrors it, like the settings buttons.
-                for (key, action) in [("KeyR", "rot"), ("KeyT", "mir")] {
+                // Ctrl+R turns the schematic 90°, Ctrl+G mirrors it (T would open chat).
+                for (key, action) in [("KeyR", "rot"), ("KeyG", "mir")] {
                     if controls.keys_pressed.iter().any(|k| k == key) {
                         schematic_action(state, action);
                     }
