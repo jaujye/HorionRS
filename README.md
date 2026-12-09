@@ -7,6 +7,16 @@
 | HorionRS mod | 本 repo | WebAssembly 個人 mod，不修改客戶端，所有能力經過 Cinnabar 的授權（grant）機制 |
 | 客戶端 fork | [jaujye/cinnabar](https://github.com/jaujye/cinnabar/tree/horionrs) 的 `horionrs` 分支 | mod API 做不到的功能（Jetpack、渲染控制），直接改客戶端 |
 
+## 進度
+
+| 版本 | 日期 | 內容 |
+| --- | --- | --- |
+| v0.1.0 | 2026-12-06 | 第一版：ESP、Tracers、ChestESP、NameTags、HUD、ChunkBorders、FullBright、RainbowSky、AutoSprint、AutoSneak、Bhop、ClickGui 按鍵與參數頁、繁體中文介面；fork 加入 Jetpack 與渲染控制；投影模組初版（`.mcstructure`） |
+| v0.1.1 | 2026-12-07 | 修正參數頁的開關與滑桿無法保存新值 |
+| v0.2.0 | 2026-12-09 | 投影大幅擴充：`.litematic`、M 鍵檔案管理器、藍色全息層、Easy Place、Printer、存成 `.mcstructure`、Ctrl+滾輪移動、Ctrl+R 旋轉、Ctrl+G 鏡像、Ctrl+M 材料清單（物品圖示、遊戲語言名稱、背包數量）；修正 Release zip 缺少首次設定所需的 prep kit，舊版 zip 無法啟動 |
+
+目前所有規劃的 Horion 功能中，Freecam、AirJump、InventoryMove 尚未實作（見[沒有實作的 Horion 功能](#沒有實作的-horion-功能)）。
+
 ## Mod 模組
 
 | 模組 | 說明 | 可調參數 | 需要的授權 |
@@ -138,6 +148,26 @@ rustup toolchain install 1.99.0-x86_64-pc-windows-gnu --target wasm32-unknown-un
 - Jetpack：在 `cinnabar` 資料夾執行 `cargo test -p sim jetpack` 與 `cargo test -p gameplay jetpack`。涵蓋移動方向、懸停不下沉、撞牆停止、覆寫飛行模式、關閉後恢復重力、伺服器修正後重播，以及速度範圍檢查。
 
 ## 安裝
+
+### 從 Release 下載
+
+Release 的 `HorionRS-client.zip` 是完整、可直接執行的客戶端，不需要 Cinnabar 原始碼，也不要覆蓋到原始碼資料夾或原版 Cinnabar 的安裝目錄。zip 內容：
+
+- `cinnabar.exe`：已建置好的 `horionrs` 分支客戶端（含 Jetpack、渲染控制、`schematics/` 讀取）
+- `bedrock-core.exe`、`shaderpack-worker.exe`、`cinnabar-updater.exe`、`cinnabar-cxb.exe`、`dxcompiler.dll`、`resources/`：執行時需要的檔案
+- `horion_rs.wasm`：HorionRS mod
+- `schematics/`：放投影檔的資料夾
+
+使用方法：
+
+1. 解壓到一個新的空資料夾，保持裡面的檔案結構。
+2. 執行 `cinnabar.exe`。
+3. 在 Settings → Mods 匯入同資料夾的 `horion_rs.wasm`，檢視並開啟要給的授權，然後啟用。
+4. 投影檔放進 `schematics/`。
+
+請用 zip 裡的 `cinnabar.exe`：把 mod 匯入原版 Cinnabar 的話，Jetpack 不能用，HUD 也會顯示讀不到 schematics 資料夾。
+
+### 自行建置
 
 在 Cinnabar 的 Settings → Mods 匯入 `dist\horion_rs.wasm`，檢視並開啟要給的授權，然後啟用。
 
