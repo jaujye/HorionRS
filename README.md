@@ -1,4 +1,4 @@
-﻿# HorionRS
+# HorionRS
 
 以 [Cinnabar](https://github.com/cinnabar-mc/cinnabar)（Rust 寫的 Minecraft 基岩版客戶端）重新實作部分 [Horion](https://github.com/CortexPE/Horion) 功能。分成兩部分：
 
